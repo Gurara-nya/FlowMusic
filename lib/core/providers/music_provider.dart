@@ -1,0 +1,39 @@
+import '../models/lyric_models.dart';
+import '../models/music_models.dart';
+
+/// Extensible music provider contract inspired by Coda's `MusicPlatform`
+/// capability architecture so additional sources (QQ / Kugou / Custom) can
+/// plug into FlowMusic seamlessly in future milestones.
+abstract class MusicProvider {
+  MusicPlatformId get platformId;
+
+  Future<List<PlaylistSummary>> fetchRecommendedPlaylists({int limit = 18});
+  Future<List<Track>> fetchRecommendedSongs({int limit = 24});
+  Future<List<Track>> fetchDailyRecommendedSongs();
+  Future<List<PlaylistSummary>> fetchToplists();
+  Future<List<String>> fetchHotSearchKeywords();
+
+  Future<SearchResultBundle> search(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+  });
+
+  Future<CollectionDetailData> fetchPlaylistDetail(int playlistId);
+  Future<CollectionDetailData> fetchAlbumDetail(int albumId);
+
+  Future<SongStreamInfo?> resolveStream(
+    Track track, {
+    required AudioQualityLevel preferredQuality,
+  });
+
+  Future<ParsedLyrics> fetchLyrics(
+    Track track, {
+    bool preferAmllTtml = true,
+  });
+
+  Future<List<SongComment>> fetchHotComments(
+    int songId, {
+    int limit = 25,
+  });
+}
