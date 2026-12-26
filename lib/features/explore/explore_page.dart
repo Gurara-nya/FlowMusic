@@ -1,11 +1,15 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 
 import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
-import '../../design_system/flow_theme.dart';
-import '../../design_system/glass_surface.dart';
+import '../../ui/ui.dart';
+import '../../widgets/playlist_zoom_card.dart';
 import '../detail/collection_detail_page.dart';
 
 final hotKeywordsProvider = FutureProvider<List<String>>((ref) async {
@@ -19,15 +23,10 @@ final exploreCategoryPlaylistsProvider =
           .fetchCategoryPlaylists(category: category, limit: 24);
     });
 
-enum _SearchTab { songs, playlists, albums }
+enum _SearchKind { songs, playlists, albums }
 
 class ExplorePage extends ConsumerStatefulWidget {
-  const ExplorePage({
-    super.key,
-    required this.bottomClearance,
-  });
-
-  final double bottomClearance;
+  const ExplorePage({super.key});
 
   @override
   ConsumerState<ExplorePage> createState() => _ExplorePageState();
@@ -46,236 +45,241 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
     '影视原声',
   ];
 
-  final TextEditingController _searchController = TextEditingController();
   String _selectedCategory = '全部';
-  String _submittedQuery = '';
+  String _activeQuery = '';
   bool _isSearching = false;
   String? _searchError;
   SearchResultBundle _searchResult = const SearchResultBundle();
-  _SearchTab _activeSearchTab = _SearchTab.songs;
+  _SearchKind _searchKind = _SearchKind.songs;
+  Timer? _debounce;
 
-  Future<void> _submitSearch(String raw) async {
+  void _onSearchQueryChanged(String raw) {
+    _debounce?.cancel();
     final q = raw.trim();
     if (q.isEmpty) {
       setState(() {
-        _submittedQuery = '';
-        _searchResult = const SearchResultBundle();
+        _activeQuery = '';
+        _isSearching = false;
         _searchError = null;
+        _searchResult = const SearchResultBundle();
       });
       return;
     }
 
-    _searchController.text = q;
     setState(() {
-      _submittedQuery = q;
+      _activeQuery = q;
       _isSearching = true;
       _searchError = null;
     });
 
-    try {
-      final res = await ref.read(neteaseClientProvider).search(q, limit: 36);
-      if (!mounted) return;
-      setState(() {
-        _searchResult = res;
-        _isSearching = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _searchError = e.toString();
-        _isSearching = false;
-      });
-    }
+    _debounce = Timer(const Duration(milliseconds: 360), () async {
+      try {
+        final res = await ref.read(neteaseClientProvider).search(q, limit: 36);
+        if (!mounted || _activeQuery != q) return;
+        setState(() {
+          _searchResult = res;
+          _isSearching = false;
+        });
+      } catch (e) {
+        if (!mounted || _activeQuery != q) return;
+        setState(() {
+          _searchError = e.toString();
+          _isSearching = false;
+        });
+      }
+    });
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _debounce?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.sizeOf(context).width >= FlowTheme.compactBreakpoint;
-    final hPad = isWide ? FlowTheme.spacePage : FlowTheme.spacePhonePage;
+    final width = ViewScope.sizeOf(context).width;
+    final hPad = ((width - 400.0) / 30.0 + 18.0).clamp(18.0, 26.0);
     final hotKeywords = ref.watch(hotKeywordsProvider);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(hPad, isWide ? 22 : 16, hPad, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('探索', style: Theme.of(context).textTheme.headlineLarge),
-              const SizedBox(height: 12),
-              GlassSurface(
-                borderRadius: BorderRadius.circular(16),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                child: Row(
-                  children: [
-                    const Icon(Icons.search_rounded, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: _searchController,
-                        textInputAction: TextInputAction.search,
-                        onSubmitted: _submitSearch,
-                        decoration: const InputDecoration(
-                          hintText: '搜索网易云单曲、歌单、专辑…',
-                          border: InputBorder.none,
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(vertical: 11),
-                        ),
-                      ),
-                    ),
-                    if (_submittedQuery.isNotEmpty ||
-                        _searchController.text.isNotEmpty)
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: '清空',
-                        onPressed: () {
-                          _searchController.clear();
-                          _submitSearch('');
-                        },
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: _submittedQuery.isNotEmpty
-              ? _buildSearchResults(context, hPad)
-              : _buildDiscoveryBrowse(context, hPad, hotKeywords),
-        ),
-      ],
+    return Scaffold(
+      title: '探索',
+      isLoading: _isSearching,
+      // PaperBase's signature water-droplet / optical glass search bar morph!
+      searchState: AppBarSearchState(
+        onSearch: _onSearchQueryChanged,
+        onSubmit: ({required back}) {
+          if (_activeQuery.isNotEmpty) {
+            _onSearchQueryChanged(_activeQuery);
+          }
+        },
+      ),
+      body: Builder(
+        builder: (innerContext) {
+          final topPad = innerContext.contentTopPadding;
+          final bottomPad = BottomInsetScope.of(innerContext) + 28.0;
+
+          return SpringSwap(
+            resizes: false,
+            duration: const Duration(milliseconds: 260),
+            child: _activeQuery.isNotEmpty
+                ? _buildSearchResults(
+                    innerContext,
+                    topPad: topPad,
+                    bottomPad: bottomPad,
+                    hPad: hPad,
+                  )
+                : _buildDiscoveryBrowse(
+                    innerContext,
+                    topPad: topPad,
+                    bottomPad: bottomPad,
+                    hPad: hPad,
+                    hotKeywords: hotKeywords,
+                  ),
+          );
+        },
+      ),
     );
   }
 
   Widget _buildDiscoveryBrowse(
-    BuildContext context,
-    double hPad,
-    AsyncValue<List<String>> hotKeywords,
-  ) {
+    BuildContext context, {
+    required double topPad,
+    required double bottomPad,
+    required double hPad,
+    required AsyncValue<List<String>> hotKeywords,
+  }) {
     final categoryPlaylists = ref.watch(
       exploreCategoryPlaylistsProvider(_selectedCategory),
     );
+    final colorScheme = context.colorScheme;
 
     return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
+      key: const ValueKey('explore_browse'),
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
       slivers: [
-        // Hot keyword capsules
+        // Hot search keyword optical pills
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 16),
+          padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 16),
           sliver: SliverToBoxAdapter(
             child: hotKeywords.when(
               loading: () => const SizedBox.shrink(),
               error: (_, _) => const SizedBox.shrink(),
-              data: (words) => Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              data: (words) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 10,
                 children: [
-                  for (final w in words.take(10))
-                    ActionChip(
-                      label: Text(w, style: const TextStyle(fontSize: 12.5)),
-                      shape: const StadiumBorder(),
-                      onPressed: () => _submitSearch(w),
-                    ),
+                  Text(
+                    '热门搜索（也可点击右上角放大镜或按 Ctrl+F）',
+                    style: AppTextStyle.caption1
+                        .of(context, emphasized: true)
+                        .copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                  MotionWrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final w in words.take(10))
+                        ElasticPress(
+                          key: ValueKey(w),
+                          child: PressSurface(
+                            fill: SurfaceLevel.card.colorOf(colorScheme),
+                            shape: AppShape.full,
+                            onPressed: () => _onSearchQueryChanged(w),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 13,
+                                vertical: 7,
+                              ),
+                              child: Text(
+                                w,
+                                style: AppTextStyle.footnote.of(
+                                  context,
+                                  emphasized: true,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
           ),
         ),
 
-        // Category selector bar
+        // Category pills strip
         SliverToBoxAdapter(
           child: SizedBox(
             height: 38,
             child: ListView.separated(
               padding: EdgeInsets.symmetric(horizontal: hPad),
               scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
               itemCount: _categories.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 final cat = _categories[index];
-                final active = cat == _selectedCategory;
-                return ChoiceChip(
-                  label: Text(cat),
-                  selected: active,
-                  selectedColor: FlowTheme.accent,
-                  labelStyle: TextStyle(
-                    color: active ? Colors.white : null,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
+                final selected = cat == _selectedCategory;
+                return ElasticPress(
+                  child: PressSurface(
+                    fill: selected
+                        ? colorScheme.primary
+                        : SurfaceLevel.card.colorOf(colorScheme),
+                    shape: AppShape.full,
+                    onPressed: () => setState(() => _selectedCategory = cat),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 15,
+                        vertical: 8,
+                      ),
+                      child: Center(
+                        child: Text(
+                          cat,
+                          style: AppTextStyle.footnote
+                              .of(context, emphasized: true)
+                              .copyWith(
+                                color: selected
+                                    ? colorScheme.onPrimary
+                                    : colorScheme.onSurface,
+                              ),
+                        ),
+                      ),
+                    ),
                   ),
-                  shape: const StadiumBorder(),
-                  showCheckmark: false,
-                  onSelected: (_) => setState(() => _selectedCategory = cat),
                 );
               },
             ),
           ),
         ),
 
-        // Category Playlists Responsive Grid
+        // Category Playlists Responsive Grid (each card uses OpenContainer.zoom!)
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(hPad, 18, hPad, widget.bottomClearance),
+          padding: EdgeInsets.fromLTRB(hPad, 18, hPad, bottomPad),
           sliver: categoryPlaylists.when(
             loading: () => const SliverFillRemaining(
               hasScrollBody: false,
-              child: Center(
-                child: CircularProgressIndicator(color: FlowTheme.accent),
-              ),
+              child: Center(child: ActivityIndicator.page()),
             ),
             error: (e, _) => SliverToBoxAdapter(
               child: Center(child: Text('加载分类歌单失败：$e')),
             ),
-            data: (playlists) => SliverGrid(
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 196,
-                mainAxisSpacing: 18,
-                crossAxisSpacing: 14,
-                childAspectRatio: 0.74,
-              ),
-              delegate: SliverChildBuilderDelegate(
-                (context, index) {
-                  final p = playlists[index];
-                  final cover = p.resizedCover(384);
-                  return GestureDetector(
-                    onTap: () => CollectionDetailPage.openPlaylist(context, p),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        AspectRatio(
-                          aspectRatio: 1,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(
-                              FlowTheme.radiusCover,
-                            ),
-                            child: (cover != null && cover.isNotEmpty)
-                                ? Image.network(cover, fit: BoxFit.cover)
-                                : Container(color: Colors.white12),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          p.name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
+            data: (playlists) => SliverToBoxAdapter(
+              child: MotionWrap(
+                spacing: 14,
+                runSpacing: 18,
+                children: [
+                  for (final p in playlists)
+                    SizedBox(
+                      key: ValueKey(p.id),
+                      width: 164,
+                      height: 224,
+                      child: PlaylistZoomCard(playlist: p, width: 164),
                     ),
-                  );
-                },
-                childCount: playlists.length,
+                ],
               ),
             ),
           ),
@@ -284,190 +288,278 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
     );
   }
 
-  Widget _buildSearchResults(BuildContext context, double hPad) {
-    if (_isSearching) {
-      return const Center(
-        child: CircularProgressIndicator(color: FlowTheme.accent),
-      );
-    }
-    if (_searchError != null) {
-      return Center(child: Text('搜索出错：$_searchError'));
-    }
-
+  Widget _buildSearchResults(
+    BuildContext context, {
+    required double topPad,
+    required double bottomPad,
+    required double hPad,
+  }) {
     final playback = ref.watch(playerControllerProvider);
     final controller = ref.read(playerControllerProvider.notifier);
+    final colorScheme = context.colorScheme;
 
     return Column(
+      key: const ValueKey('explore_search'),
       children: [
         Padding(
-          padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 6),
+          padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 10),
           child: Row(
             children: [
-              _searchSegButton(
-                _SearchTab.songs,
-                '单曲 (${_searchResult.tracks.length})',
+              Expanded(
+                child: SegmentedControl<_SearchKind>(
+                  segments: [
+                    (_SearchKind.songs, '单曲 (${_searchResult.tracks.length})'),
+                    (
+                      _SearchKind.playlists,
+                      '歌单 (${_searchResult.playlists.length})',
+                    ),
+                    (_SearchKind.albums, '专辑 (${_searchResult.albums.length})'),
+                  ],
+                  value: _searchKind,
+                  onChanged: (k) => setState(() => _searchKind = k),
+                ),
               ),
-              const SizedBox(width: 8),
-              _searchSegButton(
-                _SearchTab.playlists,
-                '歌单 (${_searchResult.playlists.length})',
-              ),
-              const SizedBox(width: 8),
-              _searchSegButton(
-                _SearchTab.albums,
-                '专辑 (${_searchResult.albums.length})',
+              const SizedBox(width: 10),
+              TonalButton(
+                size: TonalButtonSize.compact,
+                label: '返回分类',
+                onPressed: () => _onSearchQueryChanged(''),
               ),
             ],
           ),
         ),
         Expanded(
-          child: switch (_activeSearchTab) {
-            _SearchTab.songs => ListView.builder(
-              padding: EdgeInsets.fromLTRB(hPad, 8, hPad, widget.bottomClearance),
-              itemCount: _searchResult.tracks.length,
-              itemBuilder: (context, index) {
-                final t = _searchResult.tracks[index];
-                final isCurrent = playback.currentTrack?.id == t.id;
-                final cover = t.resizedCover(128);
-                return ListTile(
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  leading: ClipRRect(
-                    borderRadius: BorderRadius.circular(9),
-                    child: (cover != null && cover.isNotEmpty)
-                        ? Image.network(
-                            cover,
-                            width: 46,
-                            height: 46,
-                            fit: BoxFit.cover,
-                          )
-                        : Container(width: 46, height: 46, color: Colors.white12),
-                  ),
-                  title: Text(
-                    t.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: isCurrent ? FlowTheme.accent : null,
-                    ),
-                  ),
-                  subtitle: Text(
-                    '${t.artistNames} · ${t.album.name}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (t.isVipTrack)
-                        Container(
-                          margin: const EdgeInsets.only(right: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1.5,
+          child: _isSearching
+              ? const Center(child: ActivityIndicator.page())
+              : _searchError != null
+              ? Center(child: Text('搜索出错：$_searchError'))
+              : PageStage(
+                  index: _searchKind.index,
+                  itemCount: 3,
+                  axis: Axis.horizontal,
+                  pageBuilder: (context, idx, _) => switch (_SearchKind.values[idx]) {
+                    _SearchKind.songs => CustomScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      slivers: [
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            hPad - 6,
+                            4,
+                            hPad - 6,
+                            bottomPad,
                           ),
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: FlowTheme.accent.withValues(alpha: 0.6),
-                            ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: const Text(
-                            'VIP',
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                              color: FlowTheme.accent,
+                          sliver: SuperSliverList(
+                            extentEstimation: (index, _) => 60.0,
+                            delegate: SliverChildBuilderDelegate(
+                              (context, index) {
+                                final t = _searchResult.tracks[index];
+                                final isCurrent =
+                                    playback.currentTrack?.id == t.id;
+                                final cover = t.resizedCover(128);
+                                return PressSurface(
+                                  fill: isCurrent
+                                      ? colorScheme.primary.withValues(
+                                          alpha: 0.10,
+                                        )
+                                      : Colors.transparent,
+                                  shape: AppShape.all(14),
+                                  onPressed: () => controller.playQueue(
+                                    _searchResult.tracks,
+                                    initialIndex: index,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        ClipRSuperellipse(
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                          child:
+                                              (cover != null &&
+                                                  cover.isNotEmpty)
+                                              ? Image.network(
+                                                  cover,
+                                                  width: 46,
+                                                  height: 46,
+                                                  fit: BoxFit.cover,
+                                                )
+                                              : Container(
+                                                  width: 46,
+                                                  height: 46,
+                                                  color: colorScheme.primary
+                                                      .withValues(alpha: 0.16),
+                                                ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                t.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTextStyle.subheadline
+                                                    .of(
+                                                      context,
+                                                      emphasized: true,
+                                                    )
+                                                    .copyWith(
+                                                      color: isCurrent
+                                                          ? colorScheme.primary
+                                                          : null,
+                                                    ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                '${t.artistNames} · ${t.album.name}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTextStyle.caption1
+                                                    .of(context)
+                                                    .copyWith(
+                                                      color: colorScheme
+                                                          .onSurfaceVariant,
+                                                    ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        Text(
+                                          t.formattedDuration,
+                                          style: AppTextStyle.caption1
+                                              .of(context)
+                                              .copyWith(
+                                                color: colorScheme
+                                                    .onSurfaceVariant,
+                                                fontFeatures: const [
+                                                  ui.FontFeature
+                                                      .tabularFigures(),
+                                                ],
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                              childCount: _searchResult.tracks.length,
                             ),
                           ),
                         ),
-                      Text(
-                        t.formattedDuration,
-                        style: Theme.of(context).textTheme.bodySmall,
+                      ],
+                    ),
+                    _SearchKind.playlists => SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(hPad, 8, hPad, bottomPad),
+                      child: MotionWrap(
+                        spacing: 14,
+                        runSpacing: 16,
+                        children: [
+                          for (final p in _searchResult.playlists)
+                            SizedBox(
+                              key: ValueKey(p.id),
+                              width: 164,
+                              height: 224,
+                              child: PlaylistZoomCard(playlist: p, width: 164),
+                            ),
+                        ],
                       ),
-                    ],
-                  ),
-                  onTap: () => controller.playQueue(
-                    _searchResult.tracks,
-                    initialIndex: index,
-                  ),
-                );
-              },
-            ),
-            _SearchTab.playlists => ListView.builder(
-              padding: EdgeInsets.fromLTRB(hPad, 8, hPad, widget.bottomClearance),
-              itemCount: _searchResult.playlists.length,
-              itemBuilder: (context, index) {
-                final p = _searchResult.playlists[index];
-                final cover = p.resizedCover(160);
-                return ListTile(
-                  leading: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: (cover != null && cover.isNotEmpty)
-                        ? Image.network(
-                            cover,
-                            width: 48,
-                            height: 48,
-                            fit: BoxFit.cover,
-                          )
-                        : Container(width: 48, height: 48, color: Colors.white12),
-                  ),
-                  title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(p.subtitle),
-                  onTap: () => CollectionDetailPage.openPlaylist(context, p),
-                );
-              },
-            ),
-            _SearchTab.albums => ListView.builder(
-              padding: EdgeInsets.fromLTRB(hPad, 8, hPad, widget.bottomClearance),
-              itemCount: _searchResult.albums.length,
-              itemBuilder: (context, index) {
-                final a = _searchResult.albums[index];
-                final cover = a.resizedCover(160);
-                return ListTile(
-                  leading: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: (cover != null && cover.isNotEmpty)
-                        ? Image.network(
-                            cover,
-                            width: 48,
-                            height: 48,
-                            fit: BoxFit.cover,
-                          )
-                        : Container(width: 48, height: 48, color: Colors.white12),
-                  ),
-                  title: Text(a.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(a.artistName ?? '专辑'),
-                  onTap: () => CollectionDetailPage.openAlbum(context, a),
-                );
-              },
-            ),
-          },
+                    ),
+                    _SearchKind.albums => ListView.builder(
+                      physics: const BouncingScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(
+                        hPad - 6,
+                        6,
+                        hPad - 6,
+                        bottomPad,
+                      ),
+                      itemCount: _searchResult.albums.length,
+                      itemBuilder: (context, index) {
+                        final a = _searchResult.albums[index];
+                        final cover = a.resizedCover(160);
+                        return ZoomCollectionTrigger(
+                          radius: 14,
+                          detailBuilder: (_) => CollectionDetailPage(
+                            initialTitle: a.name,
+                            initialCoverUrl: a.coverUrl,
+                            albumId: a.id,
+                          ),
+                          cardBuilder: (context, open) => PressSurface(
+                            fill: Colors.transparent,
+                            shape: AppShape.all(14),
+                            onPressed: open,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                children: [
+                                  ClipRSuperellipse(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: (cover != null && cover.isNotEmpty)
+                                        ? Image.network(
+                                            cover,
+                                            width: 48,
+                                            height: 48,
+                                            fit: BoxFit.cover,
+                                          )
+                                        : Container(
+                                            width: 48,
+                                            height: 48,
+                                            color: colorScheme.primary
+                                                .withValues(alpha: 0.16),
+                                          ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          a.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTextStyle.subheadline.of(
+                                            context,
+                                            emphasized: true,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          a.artistName ?? '专辑',
+                                          style: AppTextStyle.caption1
+                                              .of(context)
+                                              .copyWith(
+                                                color: colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  GlyphIcon(
+                                    AppGlyphs.chevronForward,
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  },
+                ),
         ),
       ],
-    );
-  }
-
-  Widget _searchSegButton(_SearchTab tab, String label) {
-    final active = _activeSearchTab == tab;
-    return ChoiceChip(
-      label: Text(label),
-      selected: active,
-      selectedColor: FlowTheme.accent,
-      showCheckmark: false,
-      labelStyle: TextStyle(
-        color: active ? Colors.white : null,
-        fontWeight: FontWeight.w600,
-        fontSize: 12.5,
-      ),
-      shape: const StadiumBorder(),
-      onSelected: (_) => setState(() => _activeSearchTab = tab),
     );
   }
 }

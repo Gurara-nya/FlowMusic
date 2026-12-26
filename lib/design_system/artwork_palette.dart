@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 
 /// Dominant palette & softened GPU texture extracted from an album cover.
@@ -24,10 +24,12 @@ class ArtworkColors {
   final Color tertiary;
   final Color ambient;
 
+  int get seedArgb => primary.toARGB32();
+
   static const ArtworkColors fallback = ArtworkColors(
-    primary: Color(0xFF382438),
-    secondary: Color(0xFF171826),
-    tertiary: Color(0xFF5A2A3A),
+    primary: Color(0xFFEC4949),
+    secondary: Color(0xFF1A1828),
+    tertiary: Color(0xFF6A2A42),
     ambient: Color(0xFF10131D),
   );
 
@@ -74,32 +76,30 @@ class ArtworkPaletteExtractor {
 
   static ui.Image? _fallbackTexture;
 
-  /// Creates or returns a tiny 2x2 texture representing [colors] for instant
-  /// shader sampling before network artwork finishes decoding.
   static Future<ui.Image> makePaletteTexture(ArtworkColors colors) async {
-    final pixels = Uint8List(2 * 2 * 4);
-    void setPixel(int idx, Color c) {
-      final base = idx * 4;
-      pixels[base] = (c.r * 255.0).round().clamp(0, 255);
-      pixels[base + 1] = (c.g * 255.0).round().clamp(0, 255);
-      pixels[base + 2] = (c.b * 255.0).round().clamp(0, 255);
-      pixels[base + 3] = 255;
-    }
-
-    setPixel(0, colors.primary);
-    setPixel(1, colors.tertiary);
-    setPixel(2, colors.secondary);
-    setPixel(3, colors.ambient);
-
-    final completer = Completer<ui.Image>();
-    ui.decodeImageFromPixels(
-      pixels,
-      2,
-      2,
-      ui.PixelFormat.rgba8888,
-      completer.complete,
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final paint = Paint()..isAntiAlias = false;
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, 1, 1),
+      paint..color = colors.primary,
     );
-    return completer.future;
+    canvas.drawRect(
+      const Rect.fromLTWH(1, 0, 1, 1),
+      paint..color = colors.tertiary,
+    );
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 1, 1, 1),
+      paint..color = colors.secondary,
+    );
+    canvas.drawRect(
+      const Rect.fromLTWH(1, 1, 1, 1),
+      paint..color = colors.ambient,
+    );
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(2, 2);
+    picture.dispose();
+    return image;
   }
 
   static Future<ui.Image> fallbackTexture() async {
@@ -110,7 +110,7 @@ class ArtworkPaletteExtractor {
 
   static ArtworkColors? cachedColors(String? url) {
     if (url == null || url.isEmpty) return null;
-    return _colorCache[url];
+    return _colorCache[_resizedCoverUrl(url, 320)];
   }
 
   static Future<PreparedArtworkVisual> resolve(String? imageUrl) async {
@@ -159,7 +159,7 @@ class ArtworkPaletteExtractor {
       final resp = await http
           .get(
             Uri.parse(url),
-            headers: const {'User-Agent': 'Mozilla/5.0 FlowMusic/1.0'},
+            headers: const {'User-Agent': 'Mozilla/5.0 FlowMusic/1.1'},
           )
           .timeout(const Duration(seconds: 8));
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
@@ -169,7 +169,6 @@ class ArtworkPaletteExtractor {
         );
       }
 
-      // Decode small 12x12 bitmap for fast circular-mean HSB color extraction
       final sampleCodec = await ui.instantiateImageCodec(
         resp.bodyBytes,
         targetWidth: 12,
@@ -185,8 +184,6 @@ class ArtworkPaletteExtractor {
           ? _extractColorsFromRgba(sampleBytes.buffer.asUint8List())
           : ArtworkColors.fallback;
 
-      // Decode 192x192 image and render once through a Gaussian blur picture
-      // so the GPU shader samples a pre-softened texture every frame at 0 blur cost!
       final texCodec = await ui.instantiateImageCodec(
         resp.bodyBytes,
         targetWidth: 192,
@@ -223,7 +220,6 @@ class ArtworkPaletteExtractor {
       src.height.toDouble(),
     );
 
-    // Draw base fill first so blurred edges never bleed transparent black
     canvas.drawImageRect(src, srcRect, dstRect.inflate(18), Paint());
     final blurPaint = Paint()
       ..imageFilter = ui.ImageFilter.blur(
@@ -234,7 +230,7 @@ class ArtworkPaletteExtractor {
     canvas.drawImageRect(src, srcRect, dstRect, blurPaint);
 
     final picture = recorder.endRecording();
-    final image = await picture.toImage(width, height);
+    final image = picture.toImageSync(width, height);
     picture.dispose();
     return image;
   }
@@ -279,7 +275,6 @@ class ArtworkPaletteExtractor {
         if (h < 0) h += 1.0;
       }
 
-      // Vivid mid-brightness pixels receive highest weight (matches Coda's ArtworkPalette)
       final weight = math.max(0.01, s * (1.0 - (v - 0.55).abs()));
       final angle = h * 2.0 * math.pi;
       sinSum += math.sin(angle) * weight;
@@ -305,14 +300,14 @@ class ArtworkPaletteExtractor {
         : hue + 0.08;
     if (hue2 < 0) hue2 += 1.0;
 
-    final sat = math.min((satSum / weightSum) * 1.18, 0.76);
+    final sat = math.min((satSum / weightSum) * 1.22, 0.78);
     final bright = brightSum / weightSum;
 
     final primary = HSVColor.fromAHSV(
       1.0,
       (hue * 360.0) % 360.0,
-      sat,
-      bright.clamp(0.34, 0.54),
+      sat.clamp(0.28, 0.82),
+      bright.clamp(0.42, 0.68),
     ).toColor();
 
     final secondary = HSVColor.fromAHSV(

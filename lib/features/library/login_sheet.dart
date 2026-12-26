@@ -1,24 +1,22 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr/qr.dart';
 
+import '../../app/messages.dart';
 import '../../core/providers/netease_client.dart';
 import '../../core/settings/app_settings.dart';
-import '../../design_system/flow_theme.dart';
+import '../../ui/ui.dart';
 
-/// NetEase Cloud Music Login modal supporting:
-/// 1. Official QR Code Scan (`music.163.com/login?codekey=...`) rendered via pure-Dart rounded QR painter
-/// 2. Direct `MUSIC_U` / Cookie paste login
+/// Opens NetEase Cloud Music Login inside prism_ui's optical `showSheet`
+/// (`SnapSheetRoute` with `SheetCover` depth recession on the underlying page!).
 class NeteaseLoginSheet extends ConsumerStatefulWidget {
   const NeteaseLoginSheet({super.key});
 
   static Future<void> show(BuildContext context) {
-    return showModalBottomSheet<void>(
+    return showSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
       builder: (_) => const NeteaseLoginSheet(),
     );
   }
@@ -30,6 +28,7 @@ class NeteaseLoginSheet extends ConsumerStatefulWidget {
 class _NeteaseLoginSheetState extends ConsumerState<NeteaseLoginSheet> {
   bool _useCookieTab = false;
   final TextEditingController _cookieController = TextEditingController();
+  final FocusNode _cookieFocus = FocusNode();
 
   QrLoginTicket? _ticket;
   String _qrStatusText = '正在生成网易云登录二维码…';
@@ -100,9 +99,10 @@ class _NeteaseLoginSheetState extends ConsumerState<NeteaseLoginSheet> {
             .applyCookieAndVerify(cookie);
         if (!mounted) return;
         if (profile != null) {
-          Navigator.of(context).pop();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('欢迎回来，${profile.nickname}')),
+          Navigator.of(context).maybePop();
+          showFlowBanner(
+            '欢迎回来，${profile.nickname}',
+            level: BannerLevel.success,
           );
         } else {
           setState(() => _qrStatusText = '已授权但未读取到 MUSIC_U，请尝试 Cookie 登录');
@@ -121,13 +121,12 @@ class _NeteaseLoginSheetState extends ConsumerState<NeteaseLoginSheet> {
           .applyCookieAndVerify(raw);
       if (!mounted) return;
       if (profile != null) {
-        Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('登录成功：${profile.nickname}')),
-        );
+        Navigator.of(context).maybePop();
+        showFlowBanner('登录成功：${profile.nickname}', level: BannerLevel.success);
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Cookie 无效或已过期，请确认包含 MUSIC_U')),
+        showFlowBanner(
+          'Cookie 无效或已过期，请确认包含 MUSIC_U',
+          level: BannerLevel.warning,
         );
       }
     } finally {
@@ -139,159 +138,131 @@ class _NeteaseLoginSheetState extends ConsumerState<NeteaseLoginSheet> {
   void dispose() {
     _pollTimer?.cancel();
     _cookieController.dispose();
+    _cookieFocus.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final colorScheme = context.colorScheme;
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Container(
-            margin: const EdgeInsets.all(16),
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1A1A22) : Colors.white,
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: isDark ? 0.12 : 0.0),
+    return Scaffold(
+      title: '连接网易云音乐',
+      body: Builder(
+        builder: (innerContext) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            innerContext.contentTopPadding + 16,
+            24,
+            32,
+          ),
+          child: Column(
+            children: [
+              SegmentedControl<bool>(
+                segments: const [
+                  (false, '扫码登录'),
+                  (true, 'Cookie 登录'),
+                ],
+                value: _useCookieTab,
+                onChanged: (v) => setState(() => _useCookieTab = v),
               ),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    const Text(
-                      '连接网易云音乐',
-                      style: TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(
-                      value: false,
-                      icon: Icon(Icons.qr_code_rounded, size: 18),
-                      label: Text('扫码登录'),
-                    ),
-                    ButtonSegment(
-                      value: true,
-                      icon: Icon(Icons.key_rounded, size: 18),
-                      label: Text('Cookie 登录'),
-                    ),
-                  ],
-                  selected: {_useCookieTab},
-                  onSelectionChanged: (s) {
-                    setState(() => _useCookieTab = s.first);
-                  },
-                ),
-                const SizedBox(height: 22),
-                if (!_useCookieTab) _buildQrContent() else _buildCookieForm(),
-              ],
-            ),
+              const SizedBox(height: 28),
+              SpringSwap(
+                child: !_useCookieTab
+                    ? _buildQrPane(innerContext, colorScheme)
+                    : _buildCookiePane(innerContext, colorScheme),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _buildQrContent() {
+  Widget _buildQrPane(BuildContext context, ColorScheme colorScheme) {
     final ticket = _ticket;
     return Column(
+      key: const ValueKey('qr_tab'),
       children: [
-        Container(
-          width: 210,
-          height: 210,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(24),
-            boxShadow: [
+        DecoratedBox(
+          decoration: ShapeDecoration(
+            color: const Color(0xFFFFFFFF),
+            shape: AppShape.all(24),
+            shadows: const [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.15),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
+                color: Color(0x26000000),
+                blurRadius: 24,
+                offset: Offset(0, 10),
               ),
             ],
           ),
-          child: ticket == null
-              ? const Center(
-                  child: CircularProgressIndicator(color: FlowTheme.accent),
-                )
-              : Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    CustomPaint(
-                      painter: _RoundedQrPainter(ticket.qrContentUrl),
-                    ),
-                    if (_qrExpired)
-                      ColoredBox(
-                        color: Colors.white.withValues(alpha: 0.88),
-                        child: Center(
-                          child: FilledButton.icon(
-                            onPressed: _startQrSession,
-                            icon: const Icon(Icons.refresh_rounded),
-                            label: const Text('刷新'),
-                          ),
+          child: SizedBox(
+            width: 214,
+            height: 214,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: ticket == null
+                  ? const Center(child: ActivityIndicator())
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        CustomPaint(
+                          painter: _RoundedQrPainter(ticket.qrContentUrl),
                         ),
-                      ),
-                  ],
-                ),
+                        if (_qrExpired)
+                          ColoredBox(
+                            color: const Color(0xE6FFFFFF),
+                            child: Center(
+                              child: TonalButton(
+                                label: '刷新二维码',
+                                glyph: AppGlyphs.refresh,
+                                onPressed: _startQrSession,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+          ),
         ),
-        const SizedBox(height: 16),
-        Text(
+        const SizedBox(height: 18),
+        ChangingText(
           _qrStatusText,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+          maxLines: 2,
+          style: AppTextStyle.subheadline.of(context, emphasized: true),
         ),
       ],
     );
   }
 
-  Widget _buildCookieForm() {
+  Widget _buildCookiePane(BuildContext context, ColorScheme colorScheme) {
     return Column(
+      key: const ValueKey('cookie_tab'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 14,
       children: [
-        TextField(
-          controller: _cookieController,
-          minLines: 3,
-          maxLines: 5,
-          decoration: InputDecoration(
-            hintText: '粘贴 MUSIC_U=xxx... 或完整网页 Cookie',
-            filled: true,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide.none,
+        DecoratedBox(
+          decoration: ShapeDecoration(
+            color: SurfaceLevel.card.colorOf(colorScheme),
+            shape: AppShape.all(18),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: TextField(
+              controller: _cookieController,
+              focusNode: _cookieFocus,
+              minLines: 3,
+              maxLines: 5,
+              decoration: const InputDecoration.collapsed(
+                hintText: '粘贴 MUSIC_U=xxx... 或完整网页 Cookie',
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 14),
         FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: FlowTheme.accent,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-          ),
           onPressed: _verifyingCookie ? null : _submitCookie,
-          child: Text(_verifyingCookie ? '正在验证…' : '验证并登录'),
+          child: Text(_verifyingCookie ? '正在验证…' : '验证并同步账号'),
         ),
       ],
     );

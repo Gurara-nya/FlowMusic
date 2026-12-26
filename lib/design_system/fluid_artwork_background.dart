@@ -1,17 +1,15 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import 'artwork_palette.dart';
 
 /// GPU-accelerated Artwork Fluid Background (`shaders/artwork_flow.frag`).
-/// Ported from Coda's `NowPlayingFluidBackground.swift`:
-/// - Counter-rotating softened cover layers
-/// - 6 rhythmic soft lenses that swell & settle smoothly with playback
-/// - Crossfade between previous & current cover textures over 650ms
-/// - Automatic gradient fallback if FragmentProgram fails to compile
+/// Renders smoothly beneath LiquidGlass panes so the player's optical glass
+/// buttons and controls actually refract and disperse the live flowing colors!
 class FluidArtworkBackground extends StatefulWidget {
   const FluidArtworkBackground({
     super.key,
@@ -133,16 +131,14 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
     }
     final dt = ((elapsed - _lastElapsed).inMicroseconds / 1000000.0).clamp(
       0.0,
-      0.08,
+      0.034,
     );
     _lastElapsed = elapsed;
 
-    // Crossfade progress (650ms smoothstep)
     if (_transitionProgress < 1.0) {
       _transitionProgress = math.min(1.0, _transitionProgress + dt / 0.65);
     }
 
-    // Organic rhythmic envelope driving the 6 soft lenses while playing
     if (widget.playing) {
       final targetEnergy = 0.42 * widget.intensity;
       _energy += (targetEnergy - _energy) * (1.0 - math.exp(-dt / 0.65));
@@ -175,7 +171,6 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
         _bands[i] += (clamped - _bands[i]) * (1.0 - math.exp(-dt / tau));
       }
     } else {
-      // Smoothly settle spots to rest when paused while holding flow position
       _energy *= math.exp(-dt / 0.5);
       _pulse *= math.exp(-dt / 0.25);
       _melody *= math.exp(-dt / 0.4);
@@ -204,7 +199,8 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
   @override
   Widget build(BuildContext context) {
     final isDark =
-        widget.forceDark || Theme.of(context).brightness == Brightness.dark;
+        widget.forceDark ||
+        Theme.of(context).colorScheme.brightness == Brightness.dark;
     final blend =
         _transitionProgress *
         _transitionProgress *
@@ -235,7 +231,6 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
       );
     }
 
-    // Smooth animated multi-gradient fallback
     final activeColors = ArtworkColors.lerp(_prevColors, _colors, blend);
     final angle = _flowTime * 0.14;
     return DecoratedBox(

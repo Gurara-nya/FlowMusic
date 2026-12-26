@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../design_system/artwork_palette.dart';
 import '../models/lyric_models.dart';
 import '../models/music_models.dart';
 import '../providers/netease_client.dart';
@@ -117,6 +118,8 @@ class PlaybackState {
   }
 }
 
+final audioEngineEnabledProvider = Provider<bool>((ref) => true);
+
 final playerControllerProvider =
     NotifierProvider<PlayerController, PlaybackState>(PlayerController.new);
 
@@ -142,14 +145,19 @@ class PlayerController extends Notifier<PlaybackState> {
     _initAudioEngine(savedVolume);
     ref.onDispose(_disposeAudioEngine);
 
+    final initialTrack = recent.firstOrNull;
+    if (initialTrack != null) {
+      unawaited(_syncCoverHue(initialTrack));
+    }
+
     return PlaybackState(
       volume: savedVolume,
       likedTracks: liked,
       recentTracks: recent,
-      currentTrack: recent.firstOrNull,
+      currentTrack: initialTrack,
       queue: recent,
       currentIndex: recent.isEmpty ? -1 : 0,
-      duration: recent.firstOrNull?.duration ?? Duration.zero,
+      duration: initialTrack?.duration ?? Duration.zero,
     );
   }
 
@@ -158,11 +166,14 @@ class PlayerController extends Notifier<PlaybackState> {
 
   void _initAudioEngine(double initialVolume) {
     _disposeAudioEngine();
+    if (!ref.read(audioEngineEnabledProvider)) {
+      return;
+    }
     try {
       final player = AudioPlayer();
       _audioPlayer = player;
-      unawaited(player.setVolume(initialVolume));
-      unawaited(player.setReleaseMode(ReleaseMode.stop));
+      player.setVolume(initialVolume).ignore();
+      player.setReleaseMode(ReleaseMode.stop).ignore();
 
       _subs.add(
         player.onPositionChanged.listen((pos) {
@@ -208,7 +219,7 @@ class PlayerController extends Notifier<PlaybackState> {
     final p = _audioPlayer;
     _audioPlayer = null;
     if (p != null) {
-      unawaited(p.dispose());
+      p.dispose().ignore();
     }
   }
 
@@ -284,6 +295,7 @@ class PlayerController extends Notifier<PlaybackState> {
     );
 
     _recordRecentPlay(track);
+    unawaited(_syncCoverHue(track));
 
     // Fetch lyrics & hot comments concurrently without blocking audio startup
     final settings = ref.read(appSettingsProvider);
@@ -474,6 +486,17 @@ class PlayerController extends Notifier<PlaybackState> {
     ].take(120).toList();
     state = state.copyWith(recentTracks: List<Track>.unmodifiable(updated));
     unawaited(_saveTrackList(_kRecentKey, updated));
+  }
+
+  Future<void> _syncCoverHue(Track track) async {
+    try {
+      final prepared = await ArtworkPaletteExtractor.resolve(track.coverUrl);
+      if (state.currentTrack?.id == track.id) {
+        ref
+            .read(appSettingsProvider.notifier)
+            .updateActiveCoverSeed(prepared.colors.seedArgb);
+      }
+    } catch (_) {}
   }
 
   Future<void> clearRecentPlays() async {
