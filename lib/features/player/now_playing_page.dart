@@ -15,6 +15,8 @@ import '../../core/settings/app_settings.dart';
 import '../../design_system/fluid_artwork_background.dart';
 import '../../ui/ui.dart';
 import '../../widgets/plate.dart';
+import '../../widgets/track_menu.dart';
+import '../explore/explore_page.dart';
 import 'karaoke_lyrics_view.dart';
 import 'player_layout.dart';
 
@@ -101,6 +103,11 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
     final dockTheme = Theme.of(context);
     final scheme = dockTheme.colorScheme;
     final safe = MediaQuery.paddingOf(context);
+    final scrollStyle = ScrollConfiguration.of(context);
+    // The portal fills the window even when only the dock is visible.
+    // A desktop scrollbar around its positioning viewport can otherwise
+    // catch taps above the dock. Lists inside still use the ambient style.
+    final overlayScroll = scrollStyle.copyWith(scrollbars: false);
     final scaler = MediaQuery.textScalerOf(context).scale(16) / 16;
     if (track == null) return const SizedBox.shrink();
     if (playback.errorMessage case final message?) _lastError = message;
@@ -336,9 +343,20 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
                                         opacity: tools,
                                       ),
                                       _place(
+                                        Rect.fromLTWH(
+                                          size.width - 104,
+                                          8,
+                                          88,
+                                          44,
+                                        ),
+                                        _PlayerTools(controller: controller),
+                                        key: const ValueKey('player-tools'),
+                                        opacity: tools,
+                                      ),
+                                      _place(
                                         flight.quality,
                                         Align(
-                                          alignment: Alignment.centerRight,
+                                          alignment: Alignment.center,
                                           child: FittedBox(
                                             fit: BoxFit.scaleDown,
                                             child: quality,
@@ -484,28 +502,34 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
                             style: theme.bodyTextStyle,
                             child: Padding(
                               padding: safe,
-                              child: SingleChildScrollView(
-                                hitTestBehavior: HitTestBehavior.deferToChild,
-                                physics: isShort && amount > .9
-                                    ? const ClampingScrollPhysics()
-                                    : const NeverScrollableScrollPhysics(),
-                                clipBehavior: Clip.none,
-                                // Only the expanded frame owns vertical overflow.
-                                // Returning from a scrolled short viewport must
-                                // bring the rail back to the physical dock anchor.
-                                child: SizedBox(
-                                  width: size.width,
-                                  height: isShort
-                                      ? ui.lerpDouble(
-                                          area.height,
-                                          height,
-                                          amount,
-                                        )
-                                      : height,
-                                  // Inherit the dock's glass group through
-                                  // the portal. The play lens and the rail
-                                  // sample the same unrefracted scene.
-                                  child: slots,
+                              child: ScrollConfiguration(
+                                behavior: overlayScroll,
+                                child: SingleChildScrollView(
+                                  hitTestBehavior: HitTestBehavior.deferToChild,
+                                  physics: isShort && amount > .9
+                                      ? const ClampingScrollPhysics()
+                                      : const NeverScrollableScrollPhysics(),
+                                  clipBehavior: Clip.none,
+                                  // Only the expanded frame owns vertical overflow.
+                                  // Returning from a scrolled short viewport must
+                                  // bring the rail back to the physical dock anchor.
+                                  child: SizedBox(
+                                    width: size.width,
+                                    height: isShort
+                                        ? ui.lerpDouble(
+                                            area.height,
+                                            height,
+                                            amount,
+                                          )
+                                        : height,
+                                    // Inherit the dock's glass group through
+                                    // the portal. The play lens and the rail
+                                    // sample the same unrefracted scene.
+                                    child: ScrollConfiguration(
+                                      behavior: scrollStyle,
+                                      child: slots,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),

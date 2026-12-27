@@ -5,8 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/messages.dart';
 import '../../core/models/music_models.dart';
 import '../../core/settings/app_settings.dart';
+import '../../core/update/update_controller.dart';
 import '../../ui/ui.dart';
+import '../explore/explore_page.dart';
 import '../library/login_sheet.dart';
+import '../library/ximalaya_web.dart';
+import 'update_card.dart';
 
 const _styleNames = {
   ColorStyle.vivid: '鲜明',
@@ -26,7 +30,18 @@ class SettingsPage extends ConsumerWidget {
         settings.textScale ??
         MediaQuery.textScalerOf(context).scale(1).clamp(0.85, 1.35);
 
-    return Scaffold(
+    return MusicPage(
+      hasSources: false,
+      onRefresh: () async {
+        await ref.read(appUpdateProvider.notifier).check();
+        if (!context.mounted) return;
+        final update = ref.read(appUpdateProvider);
+        if (update.release != null || update.phase == UpdatePhase.failed) {
+          await showUpdateSheet(context);
+        } else if (update.message.isNotEmpty) {
+          BannerHost.maybeOf(context)?.show(update.message);
+        }
+      },
       title: '设置',
       body: SectionsView(
         // SectionsView already adds the measured floating bars and safe area.
@@ -119,7 +134,7 @@ class SettingsPage extends ConsumerWidget {
 
           // 3. NetEase Account & Custom Fallback API
           generateSection(
-            title: '网易云音乐与音源连接',
+            title: '账号与音源',
             items: [
               ListItem(
                 leading: const GlyphIcon(MusicGlyphs.user),
@@ -157,6 +172,12 @@ class SettingsPage extends ConsumerWidget {
                     notifier.setCustomApiBaseUrl(val);
                   }
                 },
+              ),
+              ListItem(
+                leading: const GlyphIcon(MusicGlyphs.volume),
+                title: const Text('喜马拉雅 · 网页版'),
+                subtitle: const Text('官网登录、我的订阅和有声内容搜索'),
+                onTap: () => XimalayaWeb.show(context),
               ),
               ListItem<AudioQualityLevel>.options(
                 leading: const GlyphIcon(MusicGlyphs.musicNote),
@@ -197,17 +218,6 @@ class SettingsPage extends ConsumerWidget {
                 value: settings.showRomanization,
                 onChanged: notifier.setShowRomanization,
               ),
-              ListItem.toggle(
-                leading: const GlyphIcon(MusicGlyphs.coverFlow),
-                title: const Text('横屏自动进入 3D 封面流'),
-                subtitle: const Text(
-                  '显示专辑封面和倒影',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                value: settings.autoLandscapeCoverFlow,
-                onChanged: notifier.setAutoLandscapeCoverFlow,
-              ),
             ],
           ),
 
@@ -242,6 +252,24 @@ class SettingsPage extends ConsumerWidget {
                     Text('大', style: AppTextStyle.title3.of(context)),
                   ],
                 ),
+              ),
+            ],
+          ),
+          generateSection(
+            title: '软件更新',
+            items: [
+              const SectionRow(
+                padding: EdgeInsets.fromLTRB(16, 16, 16, 16),
+                child: UpdateCard(),
+              ),
+              ListItem.toggle(
+                leading: const GlyphIcon(AppGlyphs.refresh),
+                title: const Text('启动时检查更新'),
+                subtitle: const Text('每 12 小时最多一次，仅提醒'),
+                value: ref.watch(automaticChecksProvider),
+                onChanged: ref
+                    .read(automaticChecksProvider.notifier)
+                    .setEnabled,
               ),
             ],
           ),

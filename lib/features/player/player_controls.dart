@@ -130,6 +130,65 @@ class _DockExtras extends StatelessWidget {
   );
 }
 
+class _PlayerTools extends StatefulWidget {
+  const _PlayerTools({required this.controller});
+  final PlayerController controller;
+  @override
+  State<_PlayerTools> createState() => _PlayerToolsState();
+}
+
+class _PlayerToolsState extends State<_PlayerTools> {
+  bool _busy = false;
+  Future<void> _reload() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final updated = await widget.controller.refreshMetadata();
+      if (mounted) {
+        BannerHost.maybeOf(context)
+            ?.show(updated ? '已刷新歌词和热评' : '部分内容未能更新，已保留可用内容');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: TonalButtonTheme(
+        glass: LiquidGlassScope.of(context),
+        child: TonalButtonGroup(
+          children: [
+            AppBarActionButton(
+              data: IconButtonData(
+                glyph: Glyphs.search,
+                tooltip: '搜索',
+                onPressed: () {
+                  showSheet<void>(
+                    context: context,
+                    builder: (_) =>
+                        const MusicPage.explore(startInSearch: true),
+                  );
+                },
+              ),
+            ),
+            AppBarActionButton(
+              data: IconButtonData(
+                glyph: AppGlyphs.refresh,
+                tooltip: '刷新',
+                isLoading: _busy,
+                onPressed: _reload,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 /// One amount drives the label and the sleeve. It has no dependency on
 /// seek, volume or sheet motion; their gesture arenas stay independent.
 class _RecordSwipe extends SpringValue {

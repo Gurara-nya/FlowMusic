@@ -7,15 +7,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/player/player_controller.dart';
 import '../core/settings/app_settings.dart';
+import '../core/spoken/source.dart';
+import '../core/spoken/ximalaya_site.dart';
+import '../core/update/update_controller.dart';
 import '../features/explore/explore_page.dart';
 import '../features/home/home_page.dart';
 import '../features/library/library_page.dart';
 import '../features/settings/settings_page.dart';
+import '../features/settings/update_card.dart';
+import '../features/spoken/spoken_browse.dart';
 import '../ui/ui.dart';
 import 'floating_controls.dart';
+import 'flow_navigation_rail.dart';
 import 'navigation_motion.dart';
 
-const double _maxRailWidth = 860.0;
+const double _expandRailAt = 720.0;
 const double _leastPageWidth = 360.0;
 
 enum FlowTab {
@@ -54,20 +60,35 @@ class FlowShell extends ConsumerStatefulWidget {
     for (final tab in FlowTab.values) tab: GlobalKey<NavigatorState>(),
   };
 
-  static Future<void> back(FlowTab tab) async =>
-      _navigators[tab]!.currentState?.maybePop();
+  static final _spoken = {
+    for (final tab in FlowTab.values)
+      if (tab != FlowTab.settings) tab: GlobalKey<NavigatorState>(),
+  };
 
-  static bool isStacked(FlowTab tab) =>
-      _navigators[tab]!.currentState?.canPop() ?? false;
+  static GlobalKey<NavigatorState> _key(FlowTab tab, FlowSource source) =>
+      source == FlowSource.spoken && tab != FlowTab.settings
+      ? _spoken[tab]!
+      : _navigators[tab]!;
+
+  static Future<void> back(
+    FlowTab tab, [
+    FlowSource source = FlowSource.music,
+  ]) async => _key(tab, source).currentState?.maybePop();
+
+  static bool isStacked(FlowTab tab, [FlowSource source = FlowSource.music]) =>
+      _key(tab, source).currentState?.canPop() ?? false;
 
   @override
   ConsumerState<FlowShell> createState() => _FlowShellState();
 }
 
 class _FlowShellState extends ConsumerState<FlowShell> {
+  String? _announced;
+  final _spokenDepth = ValueNotifier<double>(0);
   final _motions = {for (final tab in FlowTab.values) tab: NavigationMotion()};
   @override
   void dispose() {
+    _spokenDepth.dispose();
     for (final m in _motions.values) {
       m.dispose();
     }
@@ -76,21 +97,44 @@ class _FlowShellState extends ConsumerState<FlowShell> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(
+      appUpdateProvider.select(
+        (s) => s.phase == UpdatePhase.available ? s.release?.version : null,
+      ),
+      (old, version) {
+        if (version == null ||
+            _announced == version ||
+            ref.read(flowTabProvider) == FlowTab.settings) {
+          return;
+        }
+        if (!ref.read(appUpdateProvider.notifier).shouldNotify) return;
+        _announced = version;
+        BannerHost.maybeOf(context)?.show(
+          '流光音乐 $version 可用，点此查看',
+          onTap: () {
+            if (mounted) showUpdateSheet(context);
+          },
+        );
+      },
+    );
     final mobile = ViewScope.isMobileOf(context);
     final size = ViewScope.sizeOf(context);
     final width = size.width;
     final tab = ref.watch(flowTabProvider);
+    final source = ref.watch(flowSourceProvider);
     final hasTrack = ref.watch(
       playerControllerProvider.select((s) => s.hasTrack),
     );
+    final browser = ref.watch(spokenWindowProvider.select((s) => s.created));
     final pageColor = SurfaceLevel.page.colorOf(context.colorScheme);
 
     void selectIndex(int index) {
       final next = FlowTab.values[index];
       if (next == tab) {
-        FlowShell._navigators[tab]!.currentState?.popUntil(
-          (route) => route.isFirst,
-        );
+        FlowShell._key(
+          tab,
+          source,
+        ).currentState?.popUntil((route) => route.isFirst);
       } else {
         ref.read(flowTabProvider.notifier).select(next);
       }
@@ -98,7 +142,11 @@ class _FlowShellState extends ConsumerState<FlowShell> {
 
     return PopGuard(
       onPop: (context) async {
-        final navigator = FlowShell._navigators[tab]!.currentState;
+        if (ref.read(spokenWindowProvider).visible) {
+          await ref.read(spokenWindowProvider.notifier).back();
+          return false;
+        }
+        final navigator = FlowShell._key(tab, source).currentState;
         if (navigator != null && await navigator.maybePop()) {
           return false;
         }
@@ -119,7 +167,7 @@ class _FlowShellState extends ConsumerState<FlowShell> {
               visible: !mobile,
               child: _FlowSidebar(
                 tab: tab,
-                canExpand: width > _maxRailWidth,
+                canExpand: width >= _expandRailAt,
                 onSelected: selectIndex,
               ),
             ),
@@ -128,8 +176,10 @@ class _FlowShellState extends ConsumerState<FlowShell> {
                 least: math.min(width, _leastPageWidth),
                 child: FloatingControls(
                   mobile: mobile,
-                  depth: _motions[tab]!.depth,
-                  hasTrack: hasTrack,
+                  depth: tab != FlowTab.settings && source == FlowSource.spoken
+                      ? _spokenDepth
+                      : _motions[tab]!.depth,
+                  hasTrack: hasTrack || browser,
                   navigation: NavigationDock(
                     horizontalMargin: FlowGeometry.edge,
                     maxWidth: FlowGeometry.maxDock,
@@ -184,17 +234,12 @@ class _FlowSidebar extends ConsumerWidget {
       appSettingsProvider.select((s) => s.sidebarExpanded),
     );
     return Surface(
-      color: context.colorScheme.chromeSurface,
-      shape: BorderDirectional(end: Divider.createBorderSide(context)),
+      color: SurfaceLevel.page.colorOf(context.colorScheme),
       child: MediaQuery.removePadding(
         context: context,
         removeRight: true,
-        child: NavigationSidebar(
-          destinations: [
-            for (final t in FlowTab.values)
-              SidebarDestination(glyph: t.glyph, label: t.label),
-          ],
-          selectedIndex: tab.index,
+        child: FlowNavigationRail(
+          selected: tab.index,
           expanded: canExpand && expanded,
           onSelected: onSelected,
           onToggle: canExpand
@@ -202,7 +247,7 @@ class _FlowSidebar extends ConsumerWidget {
                     .read(appSettingsProvider.notifier)
                     .toggleSidebarExpanded()
               : null,
-          windowControls: Platform.isMacOS ? const Size(78, 4) : Size.zero,
+          windowInset: Platform.isMacOS ? 28 : 0,
         ),
       ),
     );
@@ -261,6 +306,14 @@ class _TabHostPageState extends ConsumerState<_TabHostPage> {
 
   @override
   Widget build(BuildContext context) {
+    final music = BarredNavigator(
+      key: widget.navigatorKey,
+      // Both navigators sit below the floating transport, even on a tablet.
+      barred: true,
+      observers: [widget.motion, _heroes],
+      pages: [RootPage(child: PageFocusScope(child: _page))],
+      onDidRemovePage: (_) {},
+    );
     return PageActivityScope(
       isActive: widget.active,
       child: TickerMode(
@@ -268,14 +321,46 @@ class _TabHostPageState extends ConsumerState<_TabHostPage> {
         child: ExcludeFocus(
           excluding: !widget.active,
           child: KeyboardInsetHold(
-            child: BarredNavigator(
-              key: widget.navigatorKey,
-              barred: ViewScope.isMobileOf(context),
-              observers: [widget.motion, _heroes],
-              pages: [RootPage(child: PageFocusScope(child: _page))],
-              onDidRemovePage: (_) {},
-            ),
+            child: widget.tab == FlowTab.settings
+                ? music
+                : _SourcePages(tab: widget.tab, music: music),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Each source owns its own routes and search layer. Parking the entire
+/// navigator keeps a music album in place without covering spoken content.
+class _SourcePages extends ConsumerWidget {
+  const _SourcePages({required this.tab, required this.music});
+  final FlowTab tab;
+  final Widget music;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final source = ref.watch(flowSourceProvider);
+    return PageStage(
+      index: source.index,
+      itemCount: FlowSource.values.length,
+      axis: Axis.horizontal,
+      distance: 24,
+      pageBuilder: (context, index, active) => TickerMode(
+        enabled: active,
+        child: ExcludeFocus(
+          excluding: !active,
+          child: index == FlowSource.music.index
+              ? music
+              : BarredNavigator(
+                  key: FlowShell._spoken[tab],
+                  barred: true,
+                  pages: [
+                    RootPage(
+                      child: PageFocusScope(child: SpokenBrowse(tab: tab)),
+                    ),
+                  ],
+                  onDidRemovePage: (_) {},
+                ),
         ),
       ),
     );

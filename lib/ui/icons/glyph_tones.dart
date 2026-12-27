@@ -11,7 +11,6 @@ final _glyphTones = <Glyph, GlyphTone>{
   MusicGlyphs.qrCode: GlyphTone.connection,
   MusicGlyphs.user: GlyphTone.connection,
   MusicGlyphs.lyrics: GlyphTone.data,
-  MusicGlyphs.coverFlow: GlyphTone.data,
   AppGlyphs.resources: GlyphTone.data,
   AppGlyphs.paintbrush: GlyphTone.settings,
   AppGlyphs.liquidGlass: GlyphTone.settings,

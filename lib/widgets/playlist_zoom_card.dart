@@ -300,7 +300,8 @@ class PlaylistShelf extends StatelessWidget {
         count: capacity,
         ideal: 178,
         maximum: 256,
-        minimumColumns: 2,
+        // A portrait tablet with the 180 dp rail still fits four cards.
+        minimumColumns: width >= 560 ? 4 : 2,
         builder: (context, side) => SizedBox(
           height: side + 9 + MediaQuery.textScalerOf(context).scale(21),
           child: SpringSwap(

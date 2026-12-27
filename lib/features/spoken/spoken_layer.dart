@@ -1,0 +1,368 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../app/messages.dart';
+import '../../core/player/player_controller.dart';
+import '../../core/spoken/spoken_shelf.dart';
+import '../../core/spoken/ximalaya_site.dart';
+import '../../ui/ui.dart';
+import 'official_view.dart';
+
+/// The web runtime is constructed on first use. Minimising keeps the actual
+/// browser alive. Starting a music track releases the web player entirely.
+class SpokenLayer extends ConsumerWidget {
+  const SpokenLayer({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final window = ref.watch(spokenWindowProvider);
+    ref.listen(spokenWindowProvider.select((w) => w.visible), (old, shown) {
+      if (shown && ref.read(playerControllerProvider).playWhenReady) {
+        unawaited(ref.read(playerControllerProvider.notifier).pause());
+      }
+    });
+    ref.listen(playerControllerProvider.select((s) => s.playWhenReady), (
+      old,
+      play,
+    ) {
+      if (play && ref.read(spokenWindowProvider).created) {
+        ref.read(spokenWindowProvider.notifier).close();
+      }
+    });
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ExcludeSemantics(
+          excluding: window.visible,
+          child: ExcludeFocus(
+            excluding: window.visible,
+            child: IgnorePointer(
+              ignoring: window.visible,
+              child: TickerMode(enabled: !window.visible, child: child),
+            ),
+          ),
+        ),
+        SpringBuilder(
+          value: window.visible ? 1 : 0,
+          spring: Springs.layout,
+          child: window.created
+              ? _BrowserPage(window: window)
+              : const SizedBox.shrink(),
+          builder: (context, value, child) {
+            final t = value.clamp(0.0, 1.0);
+            return Offstage(
+              offstage: t == 0,
+              child: ExcludeFocus(
+                excluding: !window.visible,
+                child: IgnorePointer(
+                  ignoring: !window.visible,
+                  child: Transform.translate(
+                    offset: Offset(0, (1 - t) * 32),
+                    child: Fade.content(opacity: t, child: child!),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _BrowserPage extends ConsumerStatefulWidget {
+  const _BrowserPage({required this.window});
+  final SpokenWindowState window;
+  @override
+  ConsumerState<_BrowserPage> createState() => _BrowserPageState();
+}
+
+class _BrowserPageState extends ConsumerState<_BrowserPage> {
+  GlobalKey<OfficialViewState> _view = GlobalKey();
+  late final SpokenWindow _portal;
+  late String _host;
+  bool _loading = true;
+  bool _failed = false;
+  String _query = '';
+  bool _mobile = false;
+  Uri? _layoutTarget;
+  Uri get _request => XmSite.forLayout(
+    _layoutTarget ?? widget.window.request!,
+    mobile: _mobile,
+  );
+  SpokenRef? _page;
+  String _title = '';
+  Timer? _timeout;
+
+  Future<bool> _back() async => await _view.currentState?.goBack() ?? false;
+
+  @override
+  void initState() {
+    super.initState();
+    _host = widget.window.request!.host;
+    _portal = ref.read(spokenWindowProvider.notifier)..navigateBack = _back;
+    _startTimer();
+  }
+
+  @override
+  void didUpdateWidget(_BrowserPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.window.revision != oldWidget.window.revision) {
+      _layoutTarget = null;
+      if (_mobile && !XmSite.canChangeLayout(widget.window.request!)) {
+        _mobile = false;
+        _view = GlobalKey();
+      }
+      _host = _request.host;
+      _page = null;
+      _loading = true;
+      _failed = false;
+      _startTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timeout?.cancel();
+    if (_portal.navigateBack == _back) _portal.navigateBack = null;
+    super.dispose();
+  }
+
+  void _startTimer() {
+    _timeout?.cancel();
+    _timeout = Timer(const Duration(seconds: 32), _fail);
+  }
+
+  void _fail() {
+    if (!mounted) return;
+    _timeout?.cancel();
+    setState(() {
+      _failed = true;
+      _loading = false;
+      _page = null;
+    });
+  }
+
+  void _switchLayout() {
+    setState(() {
+      _layoutTarget = _page?.url ?? _layoutTarget ?? widget.window.request;
+      _mobile = !_mobile;
+      _host = _request.host;
+      _loading = true;
+      _failed = false;
+      _page = null;
+      _view = GlobalKey();
+    });
+    _startTimer();
+  }
+
+  void _retry() {
+    if (_failed || _view.currentState == null) {
+      setState(() {
+        _failed = false;
+        _loading = true;
+        _view = GlobalKey();
+      });
+      _startTimer();
+    } else {
+      unawaited(_view.currentState!.refresh());
+    }
+  }
+
+  void _remember(SpokenRef? page, String title) {
+    if (!mounted) return;
+    setState(() {
+      _page = page;
+      _title = title;
+    });
+    if (page != null) {
+      unawaited(ref.read(spokenShelfProvider.notifier).visit(page, title));
+    }
+  }
+
+  Future<void> _toggle() async {
+    final page = _page;
+    if (page == null) return;
+    final ok = await ref
+        .read(spokenShelfProvider.notifier)
+        .visit(page, _title, toggle: true);
+    if (!mounted) return;
+    final saved = ref
+        .read(spokenShelfProvider)
+        .any((e) => e.page == page && e.saved);
+    showFlowBanner(ok ? (saved ? '已加入我的收藏' : '已取消收藏') : '未能保存收藏');
+  }
+
+  Future<void> _browser() async {
+    final uri = widget.window.request!;
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {}
+    showFlowBanner(
+      '无法启动浏览器，点此复制官网链接',
+      onTap: () => copyToClipboard(uri.toString()),
+    );
+  }
+
+  void _search() {
+    if (_query.trim().isEmpty) return;
+    FocusScope.of(context).unfocus();
+    _portal.open(XmSite.search(_query));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = context.colorScheme;
+    final refresh = IconButtonData(
+      glyph: AppGlyphs.refresh,
+      tooltip: '刷新',
+      onPressed: _retry,
+    );
+    final saved =
+        _page != null &&
+        ref.watch(
+          spokenShelfProvider.select(
+            (items) => items.any((e) => e.saved && e.page == _page),
+          ),
+        );
+    return ColoredBox(
+      color: SurfaceLevel.page.colorOf(theme),
+      child: Scaffold(
+        title: '喜马拉雅',
+        backAction: _portal.back,
+        isLoading: _loading,
+        searchInBar: true,
+        searchState: AppBarSearchState(
+          onSearch: (query) => _query = query,
+          onSubmit: ({required back}) {
+            _search();
+          },
+        ),
+        iconActions: [refresh],
+        searchActions: [refresh],
+        body: Builder(
+          builder: (inner) => Padding(
+            padding: EdgeInsets.only(top: inner.contentTopPadding),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 10, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _host,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyle.footnote
+                                .of(inner)
+                                .copyWith(color: theme.onSurfaceVariant),
+                          ),
+                        ),
+                        if ((Platform.isAndroid || Platform.isIOS) &&
+                            _host != XmSite.login.host &&
+                            XmSite.canChangeLayout(_page?.url ?? _request))
+                          TonalButton(
+                            key: const ValueKey('xm-layout'),
+                            size: TonalButtonSize.compact,
+                            label: _mobile ? '电脑版' : '手机版',
+                            onPressed: _switchLayout,
+                          ),
+                        if (_page != null)
+                          IconButton(
+                            key: const ValueKey('xm-pin'),
+                            tooltip: saved ? '取消收藏' : '收藏到本机',
+                            icon: GlyphIcon(
+                              saved
+                                  ? MusicGlyphs.heartSolid
+                                  : MusicGlyphs.heart,
+                              size: 20,
+                            ),
+                            onPressed: _toggle,
+                          ),
+                        IconButton(
+                          key: const ValueKey('xm-minimise'),
+                          tooltip: '收起并保留网页',
+                          icon: const GlyphIcon(AppGlyphs.chevronDown),
+                          onPressed: _portal.hide,
+                        ),
+                        IconButton(
+                          key: const ValueKey('xm-close'),
+                          tooltip: '关闭网页并停止收听',
+                          icon: const GlyphIcon(AppGlyphs.close),
+                          onPressed: _portal.close,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: _failed
+                        ? _error(inner)
+                        : OfficialView(
+                            key: _view,
+                            request: _request,
+                            mobile: _mobile,
+                            revision: widget.window.revision,
+                            onFailure: _fail,
+                            onBlocked: () => showFlowBanner('请在喜马拉雅官网内使用此功能'),
+                            onLocation: (host) {
+                              if (mounted && host != _host) {
+                                setState(() => _host = host);
+                              }
+                            },
+                            onLoading: (loading) {
+                              if (!mounted) return;
+                              if (loading) {
+                                _startTimer();
+                              } else {
+                                _timeout?.cancel();
+                              }
+                              setState(() => _loading = loading);
+                            },
+                            onPublicPage: _remember,
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _error(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 14,
+        children: [
+          Text('未能打开喜马拉雅', style: AppTextStyle.headline.of(context)),
+          Text(
+            Platform.isWindows
+                ? '请检查网络和 WebView2 运行时。外部浏览器使用独立的登录状态。'
+                : '请检查网络或更新系统 WebView。外部浏览器使用独立的登录状态。',
+            textAlign: TextAlign.center,
+            style: AppTextStyle.footnote.of(context),
+          ),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              FilledButton(onPressed: _retry, child: const Text('重新加载')),
+              TonalButton(label: '在浏览器打开', onPressed: _browser),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}

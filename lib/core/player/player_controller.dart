@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../design_system/artwork_palette.dart';
+import '../library/saved_collections.dart';
 import '../models/lyric_models.dart';
 import '../models/music_models.dart';
 import '../providers/netease_client.dart';
@@ -177,6 +178,7 @@ class PlayerController extends Notifier<PlaybackState> {
   int _metadataGeneration = 0;
   int _command = 0;
   int _playlistTicket = 0;
+  Track? _upNext;
   Timer? _persistVolume;
   double? _unsavedVolume;
   int get transportRevision => _command;
@@ -356,6 +358,7 @@ class PlayerController extends Notifier<PlaybackState> {
         clearError: true,
       );
     } else {
+      if (queue != null || _upNext == track) _upNext = null;
       timeline.reset(track.duration, position: startAt);
       state = state.copyWith(
         currentTrack: track,
@@ -438,12 +441,32 @@ class PlayerController extends Notifier<PlaybackState> {
     );
   }
 
+  /// Reload text metadata without starting another stream or resetting time.
+  Future<bool> refreshMetadata() async {
+    final track = state.currentTrack;
+    if (track == null) return false;
+    final token = ++_metadataGeneration;
+    final result = await Future.wait([
+      _loadText(track, token, ref.read(appSettingsProvider).preferAmllTtml),
+      _loadComments(track, token),
+    ]);
+    return ref.mounted &&
+        token == _metadataGeneration &&
+        result.every((s) => s);
+  }
+
   Future<void> _loadLyricsAndComments(
     Track track,
     int token,
     bool preferAmll,
   ) async {
-    unawaited(_loadComments(track, token));
+    await Future.wait([
+      _loadText(track, token, preferAmll),
+      _loadComments(track, token),
+    ]);
+  }
+
+  Future<bool> _loadText(Track track, int token, bool preferAmll) async {
     try {
       final lyrics = await _client.fetchLyrics(
         track,
@@ -451,25 +474,29 @@ class PlayerController extends Notifier<PlaybackState> {
       );
       if (ref.mounted && token == _metadataGeneration) {
         state = state.copyWith(lyrics: lyrics, isLoadingLyrics: false);
+        return true;
       }
     } catch (_) {
       if (ref.mounted && token == _metadataGeneration) {
         state = state.copyWith(isLoadingLyrics: false);
       }
     }
+    return false;
   }
 
-  Future<void> _loadComments(Track track, int token) async {
+  Future<bool> _loadComments(Track track, int token) async {
     try {
       final comments = await _client.fetchHotComments(track.id, limit: 25);
       if (ref.mounted && token == _metadataGeneration) {
         state = state.copyWith(comments: comments, isLoadingComments: false);
+        return true;
       }
     } catch (_) {
       if (ref.mounted && token == _metadataGeneration) {
         state = state.copyWith(isLoadingComments: false);
       }
     }
+    return false;
   }
 
   Future<void> togglePlayPause() => _setPlaying(!state.playWhenReady);
@@ -580,6 +607,78 @@ class PlayerController extends Notifier<PlaybackState> {
     }
   }
 
+  /// Edit the queue in place without resetting the decoder or its clock.
+  /// Explicit next-song requests take priority over shuffle and repeat once.
+  bool enqueue(Track track, {bool next = false}) {
+    final current = state.currentTrack;
+    if (track == current) return false;
+    final items = [...state.queue];
+    final at = items.indexOf(track);
+    if (!next && at >= 0) return false;
+    ++_playlistTicket;
+    if (current == null || state.currentIndex < 0) {
+      timeline.reset(track.duration);
+      state = state.copyWith(
+        currentTrack: track,
+        queue: List<Track>.unmodifiable([track]),
+        currentIndex: 0,
+        isPlaying: false,
+        playWhenReady: false,
+        isLoading: false,
+        position: Duration.zero,
+        duration: track.duration,
+        clearStreamInfo: true,
+        clearError: true,
+        lyrics: ParsedLyrics.empty,
+        comments: const [],
+        isLoadingLyrics: true,
+        isLoadingComments: true,
+      );
+      unawaited(_syncCoverHue(track));
+      unawaited(
+        _loadLyricsAndComments(
+          track,
+          ++_metadataGeneration,
+          ref.read(appSettingsProvider).preferAmllTtml,
+        ),
+      );
+      return true;
+    }
+    var index = state.currentIndex;
+    if (at >= 0) {
+      items.removeAt(at);
+      if (at < index) index--;
+    }
+    if (next) {
+      items.insert(index + 1, track);
+      _upNext = track;
+    } else {
+      items.add(track);
+    }
+    state = state.copyWith(
+      queue: List.unmodifiable(items),
+      currentIndex: index,
+    );
+    return true;
+  }
+
+  bool removeQueued(int index, Track expected) {
+    if (index < 0 ||
+        index >= state.queue.length ||
+        index == state.currentIndex ||
+        state.queue[index] != expected) {
+      return false;
+    }
+    final items = [...state.queue]..removeAt(index);
+    if (_upNext == expected) _upNext = null;
+    ++_playlistTicket;
+    state = state.copyWith(
+      queue: List.unmodifiable(items),
+      currentIndex: state.currentIndex - (index < state.currentIndex ? 1 : 0),
+    );
+    return true;
+  }
+
   void toggleShuffle() {
     final current = state.repeatMode;
     if (current != PlaybackRepeatMode.shuffle) _beforeShuffle = current;
@@ -602,6 +701,13 @@ class PlayerController extends Notifier<PlaybackState> {
     if (state.queue.isEmpty) return;
     if (state.queue.length == 1) {
       await _loadAndPlayIndex(0);
+      return;
+    }
+    final chosen = _upNext;
+    _upNext = null;
+    final index = chosen == null ? -1 : state.queue.indexOf(chosen);
+    if (index >= 0 && index != state.currentIndex) {
+      await _loadAndPlayIndex(index);
       return;
     }
     int nextIndex;
@@ -628,12 +734,29 @@ class PlayerController extends Notifier<PlaybackState> {
   }
 
   void _handleTrackCompleted() {
-    if (state.repeatMode == PlaybackRepeatMode.repeatOne &&
+    if (_upNext == null &&
+        state.repeatMode == PlaybackRepeatMode.repeatOne &&
         state.currentIndex >= 0) {
       unawaited(_loadAndPlayIndex(state.currentIndex));
     } else {
       unawaited(next());
     }
+  }
+
+  /// The bookmark store waits for pending writes, then reloads the shared
+  /// preferences once. A newer like or play always wins over this read.
+  Future<void> reloadLocalLibrary() async {
+    final before = state;
+    await ref.read(savedCollectionsProvider.notifier).reload();
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      likedTracks: identical(state.likedTracks, before.likedTracks)
+          ? _decodeTrackList(_prefs.getString(_kLikedKey))
+          : null,
+      recentTracks: identical(state.recentTracks, before.recentTracks)
+          ? _decodeTrackList(_prefs.getString(_kRecentKey))
+          : null,
+    );
   }
 
   Future<void> toggleLike(Track track) async {

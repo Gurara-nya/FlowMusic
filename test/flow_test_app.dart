@@ -8,6 +8,7 @@ import 'package:flowmusic/core/models/music_models.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
 import 'package:flowmusic/core/providers/netease_client.dart';
 import 'package:flowmusic/core/settings/app_settings.dart';
+import 'package:flowmusic/core/update/release_feed.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -22,8 +23,7 @@ import '../tool/jumps.dart';
 /// Loads real Latin metrics from Flutter's Roboto cache and gives missing CJK
 /// glyphs a full em-square advance so layout & JumpWatch match real devices.
 Future<void> loadFonts() async {
-  final flutterRoot =
-      Platform.environment['FLUTTER_ROOT'] ?? r'G:\dev\flutter';
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'] ?? r'G:\dev\flutter';
   final font = File(
     '$flutterRoot/bin/cache/artifacts/material_fonts/roboto-regular.ttf',
   ).readAsBytesSync();
@@ -282,6 +282,7 @@ class FlowTestApp {
     TargetPlatform platform = TargetPlatform.windows,
     bool withInitialTrack = true,
     NeteaseClient? client,
+    ReleaseFeed? updates,
   }) async {
     debugDefaultTargetPlatformOverride = platform;
     tester.view
@@ -300,6 +301,7 @@ class FlowTestApp {
     final state = ProviderContainer(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
+        if (updates != null) releaseFeedProvider.overrideWithValue(updates),
         neteaseClientProvider.overrideWithValue(client ?? FakeNeteaseClient()),
         audioEngineEnabledProvider.overrideWithValue(false),
       ],
@@ -307,10 +309,7 @@ class FlowTestApp {
     addTearDown(state.dispose);
 
     await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: state,
-        child: const FlowMusicApp(),
-      ),
+      UncontrolledProviderScope(container: state, child: const FlowMusicApp()),
     );
 
     final app = FlowTestApp._(tester, state);

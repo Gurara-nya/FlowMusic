@@ -16,11 +16,25 @@ under GPL-3.0. FlowMusic changes include music navigation, safe area,
 text sizing and interaction behavior. See the individual source headers.
 https://github.com/chen08209/FlClash
 
+The adaptive rail and vertical lens geometry adapt Gurara-nya/PaperBase's
+tablet navigation and its prism_ui changes under GPL-3.0. The update
+workflow follows that project's design.
+https://github.com/Gurara-nya/PaperBase
+
 The local audio_service 0.18.19 fork includes Android media key, launcher
 widget and local artwork cache changes. Copyright (c) 2018-2021 Ryan
 Heise and the project contributors. Distributed under the MIT License.
 See packages/audio_service/LICENSE and packages/audio_service/FLOWMUSIC.md.
 https://pub.dev/packages/audio_service
+
+The embedded browser uses flutter_inappwebview by Lorenzo Pichilli and
+contributors under Apache-2.0. Its license is included in the Flutter
+third-party license bundle.
+https://github.com/pichillilorenzo/flutter_inappwebview
+
+FlowMusic is an independent project. The Ximalaya website handles its own
+authentication, player, subscriptions and permissions. The site is not
+distributed as part of this source tree.
 
 The app does not bundle recordings. Music, artwork, lyrics and service
 names remain subject to their respective rightsholders and service terms.

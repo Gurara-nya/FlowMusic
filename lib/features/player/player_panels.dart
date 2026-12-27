@@ -154,72 +154,76 @@ class _QueuePane extends StatelessWidget {
               final isCurrent = index == playback.currentIndex;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 4),
-                child: PressSurface(
-                  fill: isCurrent
-                      ? const Color(0x28FFFFFF)
-                      : const Color(0x00000000),
-                  shape: AppShape.all(FlowRadius.row),
-                  inkColor: const Color(0x40FFFFFF),
-                  onPressed: isCurrent
-                      ? controller.togglePlayPause
-                      : () => controller.jumpToIndex(index),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: FlowGeometry.rowInset,
-                      vertical: 8,
-                    ),
-                    child: Row(
-                      children: [
-                        TrackArtwork(
-                          track: item,
-                          current: isCurrent,
-                          radius: FlowRadius.thumbnail,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                item.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: isCurrent
-                                      ? Color.lerp(
-                                          context.colorScheme.primary,
-                                          const Color(0xffffffff),
-                                          .48,
-                                        )!
-                                      : const Color(0xFFFFFFFF),
-                                  fontWeight: isCurrent
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                  fontSize: 14,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                item.artistNames,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0x9EFFFFFF),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
+                child: TrackMenu(
+                  track: item,
+                  queueIndex: index,
+                  child: PressSurface(
+                    fill: isCurrent
+                        ? const Color(0x28FFFFFF)
+                        : const Color(0x00000000),
+                    shape: AppShape.all(FlowRadius.row),
+                    inkColor: const Color(0x40FFFFFF),
+                    onPressed: isCurrent
+                        ? controller.togglePlayPause
+                        : () => controller.jumpToIndex(index),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: FlowGeometry.rowInset,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          TrackArtwork(
+                            track: item,
+                            current: isCurrent,
+                            radius: FlowRadius.thumbnail,
                           ),
-                        ),
-                        Text(
-                          item.formattedDuration,
-                          style: const TextStyle(
-                            color: Color(0x85FFFFFF),
-                            fontSize: 12,
-                            fontFeatures: [ui.FontFeature.tabularFigures()],
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isCurrent
+                                        ? Color.lerp(
+                                            context.colorScheme.primary,
+                                            const Color(0xffffffff),
+                                            .48,
+                                          )!
+                                        : const Color(0xFFFFFFFF),
+                                    fontWeight: isCurrent
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  item.artistNames,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0x9EFFFFFF),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                          Text(
+                            item.formattedDuration,
+                            style: const TextStyle(
+                              color: Color(0x85FFFFFF),
+                              fontSize: 12,
+                              fontFeatures: [ui.FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),

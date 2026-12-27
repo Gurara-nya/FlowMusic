@@ -12,7 +12,10 @@ import 'app/theme.dart';
 import 'app/ui_strings.dart';
 import 'core/player/player_controller.dart';
 import 'core/settings/app_settings.dart';
+import 'core/spoken/source.dart';
+import 'core/spoken/ximalaya_site.dart';
 import 'design_system/cover_source.dart';
+import 'features/spoken/spoken_layer.dart';
 import 'ui/ui.dart';
 
 class FlowMusicApp extends ConsumerStatefulWidget {
@@ -105,8 +108,10 @@ class _FlowMusicAppState extends ConsumerState<FlowMusicApp>
       maxTextScale: 1.35,
       stackedBanners: isDesktop,
       bannerTopInset: bannerBarClearance,
-      onGenerateRoute: (settings) =>
-          HomeRoute(settings: settings, builder: (_) => const FlowShell()),
+      onGenerateRoute: (settings) => HomeRoute(
+        settings: settings,
+        builder: (_) => const SpokenLayer(child: FlowShell()),
+      ),
       builder: (context, child) => _SystemBars(
         child: PageFrame(
           child: ListLeadingStyle(
@@ -221,13 +226,25 @@ class _FlowKeyboardAndMouseAmbientState
   void _back() {
     if (_rootCovered) {
       unawaited(rootNavigatorKey.currentState?.maybePop());
+    } else if (ref.read(spokenWindowProvider).visible) {
+      unawaited(ref.read(spokenWindowProvider.notifier).back());
     } else {
-      unawaited(FlowShell.back(ref.read(flowTabProvider)));
+      unawaited(
+        FlowShell.back(ref.read(flowTabProvider), ref.read(flowSourceProvider)),
+      );
     }
   }
 
   bool _handleKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
+    if (!_rootCovered && ref.read(spokenWindowProvider).visible) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        ref.read(spokenWindowProvider.notifier).hide();
+        return true;
+      }
+      // Typing and keyboard controls stay with the official player.
+      return false;
+    }
     final focus = FocusManager.instance.primaryFocus;
     final isTyping =
         focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
@@ -269,8 +286,8 @@ class _FlowKeyboardAndMouseAmbientState
         return true;
       }
       final tab = ref.read(flowTabProvider);
-      if (FlowShell.isStacked(tab)) {
-        unawaited(FlowShell.back(tab));
+      if (FlowShell.isStacked(tab, ref.read(flowSourceProvider))) {
+        unawaited(FlowShell.back(tab, ref.read(flowSourceProvider)));
         return true;
       }
     }

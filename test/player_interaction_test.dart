@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
 import 'package:flowmusic/features/player/now_playing_page.dart';
-import 'package:flowmusic/design_system/cover_flow_view.dart';
 import 'package:flowmusic/features/player/playback_progress.dart';
 import 'package:flowmusic/ui/ui.dart';
 
@@ -23,7 +22,7 @@ void main() {
   }
 
   testWidgets(
-    'the front covers clear each other before the stack changes order',
+    'the small landscape toolbar searches without losing the dock or tab',
     (t) async {
       final app = await FlowTestApp.open(
         t,
@@ -31,40 +30,24 @@ void main() {
         platform: TargetPlatform.android,
       );
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      final stage = find.byType(CoverFlowView);
-      Finder card(int i) =>
-          find.byKey(ValueKey((i, samplePlaylists[i].id.toString())));
-      final width = t.getSize(card(0)).width;
-      final pointer = await t.startGesture(t.getCenter(stage));
-      await pointer.moveBy(const Offset(-30, 0));
-      await t.pump();
-      final nodes = [t.element(card(0)), t.element(card(1))];
-      var previous = 0.0;
-      for (final pos in [.48, .49, .50, .51, .52, .51, .50, .49]) {
-        await pointer.moveBy(Offset(-width * .68 * (pos - previous), 0));
-        await t.pump(const Duration(milliseconds: 16));
-        double edge(int index, double x) {
-          final target = find
-              .descendant(
-                of: card(index),
-                matching: find.byType(GestureDetector),
-              )
-              .first;
-          final box = t.renderObject<RenderBox>(target);
-          return box.localToGlobal(Offset(x, width / 2)).dx;
-        }
-
-        expect(
-          edge(1, 0) - edge(0, width),
-          greaterThan(1),
-          reason: 'projection gap at $pos',
-        );
-        expect(t.element(card(0)), same(nodes[0]));
-        expect(t.element(card(1)), same(nodes[1]));
-        previous = pos;
-      }
-      await pointer.up();
-      await app.run(740);
+      final dock = find.byType(PlaybackProgress);
+      final state = t.state(dock);
+      await t.tap(
+        find
+            .byWidgetPredicate(
+              (w) => w is GlyphIcon && w.glyph == Glyphs.search,
+            )
+            .hitTestable()
+            .first,
+      );
+      await app.run(820);
+      await t.enterText(find.byType(EditableText), '光');
+      await app.run(620);
+      await t.binding.handlePopRoute();
+      await app.run(850);
+      expect(t.state(dock), same(state));
+      expect(app.state.read(flowTabProvider), FlowTab.home);
+      expect(find.byKey(const ValueKey('home_shelves')), findsOneWidget);
       await app.close();
     },
   );

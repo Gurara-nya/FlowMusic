@@ -593,9 +593,14 @@ void main() {
       expect(slider, findsOneWidget);
       final gap =
           t.getTopLeft(find.byType(PersistentMiniPlayerHost)).dy -
-          t.getBottomLeft(slider).dy;
+          t.getBottomLeft(find.text('启动时检查更新')).dy;
       expect(gap, inInclusiveRange(8, 138));
       expect(slider.hitTestable(), findsOneWidget);
+      expect(find.text('启动时检查更新').hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('update-action')).hitTestable(),
+        findsOneWidget,
+      );
       await app.close();
     },
   );
@@ -629,21 +634,26 @@ void main() {
   );
 
   testWidgets(
-    'short wide cover flow keeps the focused sleeve and full caption above the floating player',
+    'short wide home keeps the title and actions usable above the floating bar',
     (t) async {
       t.view.padding = const FakeViewPadding(top: 24, left: 48, right: 48);
       final app = await open(t, size: const Size(568, 320));
       await app.state.read(appSettingsProvider.notifier).setTextScale(1.35);
       await step(t, 54);
       final dockTop = t.getTopLeft(find.byType(PersistentMiniPlayerHost)).dy;
-      final label = find.byKey(const ValueKey('flow-caption'));
-      expect(t.getBottomRight(label).dy, lessThan(dockTop));
-      final card = find.byKey(
-        ValueKey((0, samplePlaylists.first.id.toString())),
-      );
-      final size = t.getSize(card);
-      expect(size.width, greaterThan(55));
-      expect(t.getTopLeft(card).dy + size.width, lessThan(dockTop + 1));
+      expect(find.byKey(const ValueKey('home_shelves')), findsOneWidget);
+      final title = find.text('今日热歌');
+      expect(t.getBottomRight(title).dy, lessThan(dockTop));
+      for (final icon in [Glyphs.search, AppGlyphs.refresh]) {
+        final target = find
+            .byWidgetPredicate((w) => w is GlyphIcon && w.glyph == icon)
+            .hitTestable()
+            .first;
+        final rect = t.getRect(target);
+        expect(rect.right, lessThanOrEqualTo(568 - 48));
+        expect(rect.top, greaterThanOrEqualTo(24));
+        expect(rect.bottom, lessThan(dockTop));
+      }
       await app.close();
     },
   );

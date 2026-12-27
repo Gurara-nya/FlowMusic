@@ -1,7 +1,6 @@
 import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/models/lyric_models.dart';
 import 'package:flowmusic/core/providers/netease_crypto.dart';
-import 'package:flowmusic/design_system/cover_flow_view.dart';
 import 'package:flowmusic/features/detail/collection_detail_page.dart';
 import 'package:flowmusic/features/player/now_playing_page.dart';
 import 'package:flowmusic/ui/ui.dart';
@@ -252,32 +251,25 @@ void main() {
       },
     );
 
-    testWidgets(
-      'Android landscape auto-activates 3D CoverFlowView with continuous spring drag',
-      (tester) async {
-        final app = await FlowTestApp.open(
-          tester,
-          size: FlowTestApp.landscapePhone,
-          platform: TargetPlatform.android,
-        );
-
-        expect(find.byType(CoverFlowView), findsOneWidget);
-
-        // Drag horizontally frame-by-frame across 3D Cover Flow and verify 0 jumps
-        final drag = await tester.startGesture(
-          tester.getCenter(find.byType(CoverFlowView)),
-        );
-        for (var i = 0; i < 15; i++) {
-          await drag.moveBy(const Offset(-12, 0));
-          await app.run(16);
-        }
-        await drag.up();
-        await app.run(800);
-        app.expectSmooth('3D CoverFlowView continuous spring drag');
-
-        await app.close();
-      },
-    );
+    testWidgets('rotating a phone keeps the same recommendation shelves', (
+      tester,
+    ) async {
+      final app = await FlowTestApp.open(
+        tester,
+        size: FlowTestApp.phone,
+        platform: TargetPlatform.android,
+      );
+      final shelf = find.byKey(const ValueKey('home_shelves'));
+      final initial = tester.element(shelf);
+      for (final size in [FlowTestApp.landscapePhone, FlowTestApp.phone]) {
+        tester.view.physicalSize = size;
+        await app.run(1030);
+        expect(identical(tester.element(shelf), initial), isTrue);
+        expect(find.text('今日热歌'), findsOneWidget);
+        expect(find.textContaining('3D 封面流'), findsNothing);
+      }
+      await app.close();
+    });
 
     testWidgets('JumpWatch positive control catches instantaneous jump', (
       tester,

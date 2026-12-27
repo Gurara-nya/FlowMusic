@@ -98,14 +98,15 @@ class PlayerLayout {
       width: side,
       height: side,
     );
-    const small = Rect.fromLTWH(68, 8, FlowGeometry.thumb, FlowGeometry.thumb);
-    final rawCover = Rect.lerp(artCenter, small, panel)!;
-    // First shrink within the content area. Only enter the header when the
-    // sleeve fits in the gap between the back and quality controls.
-    final clearLeft = _smooth(rawCover.left, 56, 67);
-    final clearRight = _smooth(w - qWidth - 16 - rawCover.right, 0, 18);
-    final minY = lerpDouble(56, 10, math.min(clearLeft, clearRight))!;
-    final cover = rawCover.translate(0, math.max(0, minY - rawCover.top));
+    // A dedicated toolbar row keeps the three quality/search actions clear
+    // of the compact caption, including at 135% text scale.
+    final small = Rect.fromLTWH(
+      inset,
+      top + 6,
+      FlowGeometry.thumb,
+      FlowGeometry.thumb,
+    );
+    final cover = Rect.lerp(artCenter, small, panel)!;
     // Travel below the sleeve before settling to its right in the header.
     final intoHeader = _smooth(panel, .72, 1);
     final titleX = lerpDouble(
@@ -120,22 +121,20 @@ class PlayerLayout {
     )!;
     final caption = Rect.fromLTWH(
       titleX,
-      lerpDouble(titleTop, 5, intoHeader)!,
-      math.max(
-        1.0,
-        w - titleX - lerpDouble(inset, qWidth + 22, _smooth(panel, .58, .86))!,
-      ),
+      lerpDouble(titleTop, top + 2, intoHeader)!,
+      math.max(1.0, w - titleX - inset),
       lerpDouble(titleH, 52, intoHeader)!,
     );
     Rect phone(double y, double height) =>
         Rect.fromLTWH((w - rail) / 2, y, rail, height);
+    final phonePaneTop = top + 60;
     final phonePane = Rect.fromLTWH(
       0,
-      top,
+      phonePaneTop,
       w,
-      math.max(1, seekY - top - errorH),
+      math.max(1, seekY - phonePaneTop - errorH),
     );
-    final phoneQuality = Rect.fromLTWH(w - qWidth - 16, 9, qWidth, 42);
+    final phoneQuality = Rect.fromLTWH((w - qWidth) * .5, 9, qWidth, 42);
 
     // In wide mode, keep quality and volume in the same row below the
     // transport. Never slide a quality button across the cover on resize.
@@ -176,10 +175,16 @@ class PlayerLayout {
     );
     final rightW = math.max(1.0, w - left);
     final tablet = _smooth(w, 715, 1024) * _smooth(h, 470, 610);
-    final topTabW = math.min(274.0 + tablet * 92, math.max(180.0, rightW - 26));
+    final lower = 1 - _smooth(rightW, 306, 356);
+    final acrossTop = 1 - _smooth(rightW, 244, 306);
+    final end = w - lerpDouble(116, 16, acrossTop)!;
+    final topTabW = math.min(
+      274.0 + tablet * 92,
+      math.max(160.0, end - left - 10),
+    );
     final rightTabs = Rect.fromLTWH(
-      lerpDouble(w - topTabW - 18, left + (rightW - topTabW) * .5, tablet)!,
-      8,
+      lerpDouble(end - topTabW, left + (end - left - topTabW) * .5, tablet)!,
+      8 + 54 * lower,
       topTabW,
       46 + 4 * tablet,
     );
@@ -282,7 +287,12 @@ class PlayerLayout {
       pane: slot(
         phonePane,
         through(
-          Rect.fromLTRB(left, top, w, paneBottom),
+          Rect.fromLTRB(
+            left,
+            math.max(top, rightTabs.bottom + 6),
+            w,
+            paneBottom,
+          ),
           transferPane,
           deckPane,
         ),

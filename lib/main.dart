@@ -8,17 +8,25 @@ import 'app.dart';
 import 'app/player_effects.dart';
 import 'core/player/system_playback.dart';
 import 'core/settings/app_settings.dart';
+import 'core/spoken/source.dart';
+import 'core/spoken/ximalaya_site.dart';
+import 'core/update/update_controller.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final preferences = SharedPreferences.getInstance();
   preparePlayerEffects();
   final prefs = await preferences;
-  startFlowMusic(
-    ProviderContainer(
-      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
-    ),
+  final root = ProviderContainer(
+    overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
   );
+  // A fixed local shortcut. Never accept a login URL or session on the CLI.
+  if (args.contains('--ximalaya-login')) {
+    unawaited(root.read(flowSourceProvider.notifier).select(FlowSource.spoken));
+    root.read(spokenWindowProvider.notifier).open(XmSite.login);
+  }
+  startFlowMusic(root);
+  unawaited(_checkAfterLaunch(root));
 }
 
 void startFlowMusic(
@@ -32,4 +40,13 @@ void startFlowMusic(
   // parallel, not in a post-frame callback. The session reads current state
   // when it binds, including actions taken while binding was in flight.
   unawaited(connect(root));
+}
+
+Future<void> _checkAfterLaunch(ProviderContainer root) async {
+  final binding = WidgetsBinding.instance;
+  await binding.waitUntilFirstFrameRasterized;
+  await Future<void>.delayed(const Duration(seconds: 3));
+  if (binding.lifecycleState == AppLifecycleState.resumed) {
+    await root.read(appUpdateProvider.notifier).check(silent: true);
+  }
 }

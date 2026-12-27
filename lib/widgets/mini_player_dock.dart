@@ -2,6 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/spoken/ximalaya_site.dart';
+import '../features/spoken/spoken_dock.dart';
 import '../features/player/now_playing_page.dart';
 import '../features/player/player_layout.dart';
 import '../ui/motion/motion.dart';
@@ -9,7 +13,7 @@ import '../ui/flow_geometry.dart';
 
 /// Reserve just the dock's measured height. The glass, music and transport
 /// stay in one overlay at all sizes; the list never owns an animated copy.
-class PersistentMiniPlayerHost extends StatelessWidget {
+class PersistentMiniPlayerHost extends ConsumerWidget {
   const PersistentMiniPlayerHost({
     super.key,
     required this.visible,
@@ -35,7 +39,8 @@ class PersistentMiniPlayerHost extends StatelessWidget {
   final ValueChanged<double> onExpansion;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final browsing = ref.watch(spokenWindowProvider.select((s) => s.created));
     final safe = MediaQuery.paddingOf(context);
     final barHeight = _height(context);
     final gap = _gap(context, dockShare);
@@ -56,31 +61,36 @@ class PersistentMiniPlayerHost extends StatelessWidget {
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: FlowGeometry.maxDock),
-          child: ExpandingSurface(
-            enabled: visible,
-            onChanged: onExpansion,
-            builder: (context, anchor, amount, toggle) {
-              final opacity = share.clamp(0.0, 1.0);
-              return TickerMode(
-                enabled: opacity > 0,
-                child: Offstage(
-                  offstage: opacity == 0,
-                  child: Fade(
-                    opacity: opacity,
-                    child: PlaybackSurface(
-                      dock: anchor.translate(
-                        0,
-                        (barHeight + gap + 40) * (1 - opacity),
+          // ExpandingSurface owns an OverlayPortal above the page. Remove
+          // it in the same frame as opening the web session. Holding the old
+          // host in a paused fade leaves its controls on top of the browser.
+          child: browsing
+              ? SpokenDock(height: barHeight, share: share)
+              : ExpandingSurface(
+                  enabled: visible,
+                  onChanged: onExpansion,
+                  builder: (context, anchor, amount, toggle) {
+                    final opacity = share.clamp(0.0, 1.0);
+                    return TickerMode(
+                      enabled: opacity > 0,
+                      child: Offstage(
+                        offstage: opacity == 0,
+                        child: Fade(
+                          opacity: opacity,
+                          child: PlaybackSurface(
+                            dock: anchor.translate(
+                              0,
+                              (barHeight + gap + 40) * (1 - opacity),
+                            ),
+                            expansion: amount,
+                            onToggle: toggle,
+                          ),
+                        ),
                       ),
-                      expansion: amount,
-                      onToggle: toggle,
-                    ),
-                  ),
+                    );
+                  },
+                  child: SizedBox(height: barHeight, width: double.infinity),
                 ),
-              );
-            },
-            child: SizedBox(height: barHeight, width: double.infinity),
-          ),
         ),
       ),
     );

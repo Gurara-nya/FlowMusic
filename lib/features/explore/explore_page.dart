@@ -9,8 +9,10 @@ import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
 import '../../ui/ui.dart';
+import '../../widgets/track_menu.dart';
 import '../../widgets/playlist_zoom_card.dart';
 import '../detail/collection_detail_page.dart';
+import '../spoken/source_title.dart';
 
 final hotKeywordsProvider = FutureProvider<List<String>>((ref) async {
   return ref.watch(neteaseClientProvider).fetchHotSearchKeywords();
@@ -25,14 +27,44 @@ final exploreCategoryPlaylistsProvider =
 
 enum _SearchKind { songs, playlists, albums }
 
-class ExplorePage extends ConsumerStatefulWidget {
+class ExplorePage extends StatelessWidget {
   const ExplorePage({super.key});
 
   @override
-  ConsumerState<ExplorePage> createState() => _ExplorePageState();
+  Widget build(BuildContext context) => const MusicPage.explore();
 }
 
-class _ExplorePageState extends ConsumerState<ExplorePage> {
+/// The same field and results stay inside the current tab. Its scroll tree
+/// remains mounted under search, including during a quick close and reopen.
+class MusicPage extends ConsumerStatefulWidget {
+  const MusicPage({
+    super.key,
+    required this.title,
+    required Widget this.body,
+    required Future<void> Function() this.onRefresh,
+    this.isLoading = false,
+    this.startInSearch = false,
+    this.hasSources = true,
+  });
+
+  const MusicPage.explore({super.key, this.startInSearch = false})
+    : hasSources = !startInSearch,
+      title = '探索',
+      body = null,
+      onRefresh = null,
+      isLoading = false;
+
+  final bool hasSources;
+  final bool startInSearch;
+  final String title;
+  final Widget? body;
+  final Future<void> Function()? onRefresh;
+  final bool isLoading;
+  @override
+  ConsumerState<MusicPage> createState() => _MusicPageState();
+}
+
+class _MusicPageState extends ConsumerState<MusicPage> {
   static const List<String> _categories = [
     '全部',
     '华语',
@@ -59,11 +91,13 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
     _debounce?.cancel();
     final token = ++_queryToken;
     final q = raw.trim();
+    final starting = _activeQuery.isEmpty && q.isNotEmpty;
     setState(() {
       _activeQuery = q;
       _searchError = null;
       _isSearching = q.isNotEmpty;
-      if (q.isEmpty) {
+      if (starting) {
+        _searchKind = _SearchKind.songs;
         _displayedQuery = null;
         _searchResult = const SearchResultBundle();
       }
@@ -103,15 +137,51 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
     super.dispose();
   }
 
+  bool _refreshing = false;
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    if (_activeQuery.isNotEmpty) {
+      _onSearchQueryChanged(_activeQuery, immediately: true);
+      return;
+    }
+    setState(() => _refreshing = true);
+    try {
+      if (widget.onRefresh case final refresh?) {
+        await refresh();
+      } else {
+        await Future.wait<Object>([
+          ref.refresh(hotKeywordsProvider.future),
+          ref.refresh(
+            exploreCategoryPlaylistsProvider(_selectedCategory).future,
+          ),
+        ]);
+      }
+    } catch (_) {
+      if (mounted) {
+        BannerHost.maybeOf(context)
+            ?.show('刷新失败，请稍后重试', level: BannerLevel.warning);
+      }
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final refresh = IconButtonData(
+      glyph: AppGlyphs.refresh,
+      tooltip: '刷新',
+      onPressed: _refresh,
+    );
     final hPad = context.listInsets.margin;
-    final hotKeywords = ref.watch(hotKeywordsProvider);
-
+    final hot = widget.body == null ? ref.watch(hotKeywordsProvider) : null;
     return Scaffold(
-      title: _activeQuery.isEmpty ? '探索' : '“$_activeQuery”',
-      isLoading: _isSearching,
-      // PaperBase's signature water-droplet / optical glass search bar morph!
+      title: _activeQuery.isEmpty ? widget.title : '“$_activeQuery”',
+      titleWidget: widget.hasSources ? SourceTitle(widget.title) : null,
+      isLoading: _isSearching || _refreshing || widget.isLoading,
+      searchInBar: true,
+      startInSearch: widget.startInSearch,
       searchState: AppBarSearchState(
         onSearch: _onSearchQueryChanged,
         onSubmit: ({required back}) {
@@ -120,29 +190,35 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
           }
         },
       ),
+      iconActions: [refresh],
+      searchActions: [refresh],
       body: Builder(
         builder: (innerContext) {
-          final topPad = innerContext.contentTopPadding;
-          final bottomPad = BottomInsetScope.of(innerContext) + 28.0;
-
-          return SpringSwap(
-            resizes: false,
-            fadeThrough: true,
-            duration: const Duration(milliseconds: 260),
-            child: _activeQuery.isNotEmpty
-                ? _buildSearchResults(
-                    innerContext,
-                    topPad: topPad,
-                    bottomPad: bottomPad,
-                    hPad: hPad,
-                  )
-                : _buildDiscoveryBrowse(
-                    innerContext,
-                    topPad: topPad,
-                    bottomPad: bottomPad,
-                    hPad: hPad,
-                    hotKeywords: hotKeywords,
-                  ),
+          final top = innerContext.contentTopPadding;
+          final bottom = BottomInsetScope.of(innerContext) + 28;
+          return PageStage(
+            index: _activeQuery.isEmpty ? 0 : 1,
+            itemCount: 2,
+            distance: 16,
+            axis: Axis.vertical,
+            pageBuilder: (context, index, active) => TickerMode(
+              enabled: active,
+              child: index == 0
+                  ? (widget.body ??
+                        _buildDiscoveryBrowse(
+                          innerContext,
+                          topPad: top,
+                          bottomPad: bottom,
+                          hPad: hPad,
+                          hotKeywords: hot!,
+                        ))
+                  : _buildSearchResults(
+                      innerContext,
+                      topPad: top,
+                      bottomPad: bottom,
+                      hPad: hPad,
+                    ),
+            ),
           );
         },
       ),
@@ -336,7 +412,7 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
               const SizedBox(width: 10),
               TonalButton(
                 size: TonalButtonSize.compact,
-                label: '返回分类',
+                label: widget.body == null ? '返回分类' : '返回',
                 onPressed: () {
                   context
                       .findAncestorStateOfType<ScaffoldState>()
@@ -387,78 +463,85 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
                                 final t = result.tracks[index];
                                 final isCurrent =
                                     playback.currentTrack?.id == t.id;
-                                return PressSurface(
-                                  fill: isCurrent
-                                      ? colorScheme.primary.withValues(
-                                          alpha: 0.10,
-                                        )
-                                      : Colors.transparent,
-                                  shape: AppShape.all(FlowRadius.row),
-                                  onPressed: () => controller.selectTrack(
-                                    result.tracks,
-                                    index,
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: FlowGeometry.rowInset,
-                                      vertical: 8,
+                                return TrackMenu(
+                                  track: t,
+                                  child: PressSurface(
+                                    fill: isCurrent
+                                        ? colorScheme.primary.withValues(
+                                            alpha: 0.10,
+                                          )
+                                        : Colors.transparent,
+                                    shape: AppShape.all(FlowRadius.row),
+                                    onPressed: () => controller.selectTrack(
+                                      result.tracks,
+                                      index,
                                     ),
-                                    child: Row(
-                                      children: [
-                                        TrackArtwork(
-                                          track: t,
-                                          current: isCurrent,
-                                          side: FlowGeometry.thumb,
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                t.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: AppTextStyle.subheadline
-                                                    .of(
-                                                      context,
-                                                      emphasized: true,
-                                                    )
-                                                    .copyWith(
-                                                      color: isCurrent
-                                                          ? colorScheme.primary
-                                                          : null,
-                                                    ),
-                                              ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                '${t.artistNames} · ${t.album.name}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: AppTextStyle.caption1
-                                                    .of(context)
-                                                    .copyWith(
-                                                      color: colorScheme
-                                                          .onSurfaceVariant,
-                                                    ),
-                                              ),
-                                            ],
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: FlowGeometry.rowInset,
+                                        vertical: 8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          TrackArtwork(
+                                            track: t,
+                                            current: isCurrent,
+                                            side: FlowGeometry.thumb,
                                           ),
-                                        ),
-                                        Text(
-                                          t.formattedDuration,
-                                          style: AppTextStyle.caption1
-                                              .of(context)
-                                              .copyWith(
-                                                color: colorScheme
-                                                    .onSurfaceVariant,
-                                                fontFeatures: const [
-                                                  ui.FontFeature.tabularFigures(),
-                                                ],
-                                              ),
-                                        ),
-                                      ],
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  t.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: AppTextStyle
+                                                      .subheadline
+                                                      .of(
+                                                        context,
+                                                        emphasized: true,
+                                                      )
+                                                      .copyWith(
+                                                        color: isCurrent
+                                                            ? colorScheme
+                                                                  .primary
+                                                            : null,
+                                                      ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  '${t.artistNames} · ${t.album.name}',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: AppTextStyle.caption1
+                                                      .of(context)
+                                                      .copyWith(
+                                                        color: colorScheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Text(
+                                            t.formattedDuration,
+                                            style: AppTextStyle.caption1
+                                                .of(context)
+                                                .copyWith(
+                                                  color: colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontFeatures: const [
+                                                    ui.FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 );

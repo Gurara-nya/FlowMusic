@@ -187,7 +187,7 @@ void main() {
       final groups = <int, List<Rect>>{};
       for (final choice in colors) {
         groups.putIfAbsent(choice.center.dy.round(), () => []).add(choice);
-        expect(choice.shortestSide, greaterThanOrEqualTo(44));
+        expect(choice.shortestSide, closeTo(44, .00001));
       }
       expect(groups.length, anyOf(1, 2));
       final first = groups.values.first;
@@ -220,12 +220,29 @@ void main() {
         final dock = t
             .widget<PlaybackSurface>(find.byType(PlaybackSurface))
             .dock;
-        final nav = t.getRect(find.byType(FloatingNavigationBar).first);
+        final nav = t.getRect(
+          find
+              .descendant(
+                of: find.byType(NavigationDock),
+                matching: find.byType(FloatingNavigationBar),
+              )
+              .first,
+        );
         final card = t.getRect(first);
         final heading = t.getTopLeft(find.text('甄选歌单').first);
-        final title = t.getTopLeft(
-          find.descendant(of: home, matching: find.text('推荐')).first,
+        final headingLabel = find.descendant(
+          of: home,
+          matching: find.text('推荐'),
         );
+        final picker = find.descendant(
+          of: home,
+          matching: find.byKey(const ValueKey('source-choice')),
+        );
+        expect(picker, findsOneWidget);
+        final title = t.getTopLeft(
+          headingLabel.evaluate().isEmpty ? picker : headingLabel.first,
+        );
+        expect(t.getRect(picker).right, lessThan(width - 80));
         expect(dock.left, closeTo(nav.left, .05));
         expect(dock.right, closeTo(nav.right, .05));
         expect(heading.dx, closeTo(card.left, .05));

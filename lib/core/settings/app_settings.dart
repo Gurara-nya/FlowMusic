@@ -56,7 +56,6 @@ class AppSettingsState {
     this.preferAmllTtml = true,
     this.showTranslation = true,
     this.showRomanization = true,
-    this.autoLandscapeCoverFlow = true,
   });
 
   final ThemeMode themeMode;
@@ -76,14 +75,12 @@ class AppSettingsState {
   final bool preferAmllTtml;
   final bool showTranslation;
   final bool showRomanization;
-  final bool autoLandscapeCoverFlow;
 
   bool get isLoggedIn => accountProfile != null && neteaseCookie.isNotEmpty;
 
-  int get effectiveSeedColor =>
-      (dynamicCoverTheme && activeCoverSeed != null)
-          ? activeCoverSeed!
-          : seedColor;
+  int get effectiveSeedColor => (dynamicCoverTheme && activeCoverSeed != null)
+      ? activeCoverSeed!
+      : seedColor;
 
   AppSettingsState copyWith({
     ThemeMode? themeMode,
@@ -105,7 +102,6 @@ class AppSettingsState {
     bool? preferAmllTtml,
     bool? showTranslation,
     bool? showRomanization,
-    bool? autoLandscapeCoverFlow,
   }) {
     return AppSettingsState(
       themeMode: themeMode ?? this.themeMode,
@@ -121,15 +117,13 @@ class AppSettingsState {
       sidebarExpanded: sidebarExpanded ?? this.sidebarExpanded,
       preferredQuality: preferredQuality ?? this.preferredQuality,
       customApiBaseUrl: customApiBaseUrl ?? this.customApiBaseUrl,
-      neteaseCookie:
-          clearAccount ? '' : (neteaseCookie ?? this.neteaseCookie),
-      accountProfile:
-          clearAccount ? null : (accountProfile ?? this.accountProfile),
+      neteaseCookie: clearAccount ? '' : (neteaseCookie ?? this.neteaseCookie),
+      accountProfile: clearAccount
+          ? null
+          : (accountProfile ?? this.accountProfile),
       preferAmllTtml: preferAmllTtml ?? this.preferAmllTtml,
       showTranslation: showTranslation ?? this.showTranslation,
       showRomanization: showRomanization ?? this.showRomanization,
-      autoLandscapeCoverFlow:
-          autoLandscapeCoverFlow ?? this.autoLandscapeCoverFlow,
     );
   }
 }
@@ -167,7 +161,6 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
   static const _kAmll = 'flow_prefer_amll';
   static const _kTrans = 'flow_show_translation';
   static const _kRoma = 'flow_show_romanization';
-  static const _kAutoCoverFlow = 'flow_auto_cover_flow';
 
   @override
   AppSettingsState build() {
@@ -211,7 +204,6 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
       preferAmllTtml: prefs.getBool(_kAmll) ?? true,
       showTranslation: prefs.getBool(_kTrans) ?? true,
       showRomanization: prefs.getBool(_kRoma) ?? true,
-      autoLandscapeCoverFlow: prefs.getBool(_kAutoCoverFlow) ?? true,
     );
   }
 
@@ -320,10 +312,5 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
   Future<void> setShowRomanization(bool enabled) async {
     state = state.copyWith(showRomanization: enabled);
     await _prefs.setBool(_kRoma, enabled);
-  }
-
-  Future<void> setAutoLandscapeCoverFlow(bool enabled) async {
-    state = state.copyWith(autoLandscapeCoverFlow: enabled);
-    await _prefs.setBool(_kAutoCoverFlow, enabled);
   }
 }

@@ -181,19 +181,6 @@ abstract final class MusicGlyphs {
     ),
   ]);
 
-  /// 3D Cover Flow carousel stack.
-  static const coverFlow = Glyph([
-    GlyphBox(7.6, 4.5, 16.4, 19.5, 2.2, role: GlyphRole.line),
-    GlyphPolyline([
-      GlyphVertex(3.5, 7),
-      GlyphVertex(3.5, 17),
-    ], role: GlyphRole.line),
-    GlyphPolyline([
-      GlyphVertex(20.5, 7),
-      GlyphVertex(20.5, 17),
-    ], role: GlyphRole.line),
-  ]);
-
   /// Repeat loop.
   static const repeat = Glyph([
     GlyphPolyline([

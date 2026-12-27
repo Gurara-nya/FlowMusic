@@ -79,6 +79,7 @@ class Scaffold extends StatefulWidget {
   /// foot of a phone page, which a window dragged to that width and back would
   /// have it jump to and from.
   final bool searchInBar;
+  final bool startInSearch;
 
   /// Shown searching or not and never folded; the first two share a button
   /// group and any after them stand alone.
@@ -112,6 +113,7 @@ class Scaffold extends StatefulWidget {
     this.searchState,
     this.searchActions = const [],
     this.searchInBar = true,
+    this.startInSearch = false,
     this.selectionActions = const [],
     this.primaryAction,
     this.iconActions = const [],
@@ -184,6 +186,17 @@ class ScaffoldState extends State<Scaffold> with TickerProviderStateMixin {
       }
     });
     HardwareKeyboard.instance.addHandler(_handleSearchShortcut);
+    if (widget.startInSearch) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_isSearch && _appBarState.value != null) {
+          if (_searchDocked) {
+            _searchFocusNode.requestFocus();
+          } else {
+            _handleToSearch();
+          }
+        }
+      });
+    }
   }
 
   Future<void> _updateSearchState(AppBarSearchStateBuilder builder) async {

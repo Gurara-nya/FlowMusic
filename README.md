@@ -1,6 +1,23 @@
 # 流光音乐 · FlowMusic
 
-面向 **Android**、**Windows** 与 **macOS** 的跨平台光学流光音乐客户端（基于 Flutter + `prism_ui` 光学引擎与连续物理弹簧系统构建，无 `MaterialApp` 依赖）。
+流光音乐是一个基于 Flutter 与 [prism_ui](https://github.com/chen08209/prism_ui) 的非官方客户端。顶部切换「网易云」与「喜马拉雅」，首页、探索和音乐库各自保留浏览位置。网易云使用原生播放页和逐字歌词，喜马拉雅使用内置的官方网页播放器。
+
+[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.0/FlowMusic-1.7.0-12-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.0/FlowMusic-1.7.0-12-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.0/SHA256.txt)
+
+<p align="center"><img src="design/flow-v7/home.png" width="30%" alt="推荐与播放条"> <img src="design/flow-v7/lyrics.png" width="30%" alt="逐字歌词"> <img src="design/flow-v7/spoken.png" width="30%" alt="喜马拉雅入口"></p>
+
+上图使用本地演示曲目和封面。正式包不含这些示例、录音或登录信息。
+
+## 安装和使用
+
+- Android 7.0 及以上安装 APK。本次沿用早期版本的本地调试签名以支持原机覆盖安装。APK 使用 Release 模式构建。自行编译的签名可能不同。
+- Windows x64 解压到可写目录，启动 `flowmusic.exe`，保留同目录的 DLL 与 data 文件夹。喜马拉雅需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。
+- 点右上角放大镜搜索，点旁边的刷新按钮重载当前页。歌单和专辑封面上的星标会将其收藏到本机。长按歌曲或单击鼠标右键可选下一首播放、入队、喜欢和复制歌名。
+- 喜马拉雅登录请选「喜马拉雅 → 扫码登录」。在 `passport.ximalaya.com` 用喜马拉雅 App 扫码并在手机确认。二维码过期可点右上角刷新。收起可保留网页，关闭会结束网页播放。打开公开专辑或单集后，点地址旁的爱心即可在本机收藏。会员权益、订阅和播放器能力由官网决定。
+- 在「设置 → 软件更新」手动检查 GitHub 正式版。可关闭启动检查，或忽略指定版本。自动检查只做提醒。下载完成后会校验文件大小和 SHA-256，安装由你确认。
+- 项目包含 macOS 源码。本次提供 Android 和 Windows 包。
+
+[1.7 双来源、导航与软件更新](design/flow-v7/README.md) · [1.7 平板布局](design/flow-v7/tablet.png)
 
 [1.6 首次打开、高刷新率和圆角](design/flow-v6/README.md) · [1.5 播放手势、平板与系统媒体控件](design/flow-v5/README.md) · [1.4 浮动播放条、导航手势和测试说明](design/flow-v4/README.md)
 
@@ -29,13 +46,13 @@
   - 随机播放与循环模式放在上一首、播放和下一首的两侧。关闭随机会回到原先的循环方式。播放图标与按钮轮廓由同一个弹簧控制。各列表里的律动条提示播放状态，随进度时钟绘制，不采集声音。
   - `PlayerLayout` 先给进度、播放控制和文字留足空间，再按剩余宽高分配封面。竖屏封面和歌词切换复用封面节点，宽屏歌词、热评和队列沿用同一面板状态。
 - **播放进度与手势**
-  - 首页播放条和展开的播放页共用 `PlaybackSurface`。封面、歌名、上一首、播放、下一首和进度条在切换时保留原组件。短横屏把导航移到左侧，封面流的标题让到右侧。
+  - 首页播放条和展开的播放页共用 `PlaybackSurface`。封面、歌名、上一首、播放、下一首和进度条在切换时保留原组件。短横屏把导航移到左侧，保留顶部搜索与刷新控件。
   - `PlaybackSession` 隔离每次音源加载。播放时每 180 毫秒向系统读取一次位置，同一时间只允许一个读取请求。定位指令串行执行，旧请求的返回值不能覆盖新的定位。暂停换音质保留进度和暂停状态。
   - `PlaybackTimeline` 让播放条和逐字歌词共用单调时钟。正常播放时在两次采样之间按屏幕刷新率绘制，长时间收不到回报时最多外推 380 毫秒。暂停、切歌和定位会更新基准。
   - `ProgressGeometry` 按可见轨道统一计算绘制与点击位置。横拖预览，松手定位一次，系统取消时回到正在播放的位置。点歌单封面进入详情，点右下角播放按钮直接播放。
 - **逐字歌词**
   - `KaraokeLyricsView` 结合虚拟列表、可改向弹簧、按行缓存的字形排版和共享播放时钟。保留逐字扫光、上浮、长音微光、邻行景深与触摸清晰化。支持翻译、罗马音及和声。
-  - [设计过程与复现记录](design/flow-v3/README.md) 中的静态样稿用来说明布局。正式版按最后确认的方向保留流光和歌词景深。
+  - [播放器布局和手势](design/flow-v5/README.md) 记录了播放页和底栏之间如何衔接。
 
 - **纯 Dart 网易云音乐直连引擎（支持可选自定义 API 兜底）**
   - 原生内置 `Weapi`（AES-128-CBC + RSA）与 `Eapi`（MD5 + AES-128-ECB）纯 Dart 加密直连，免部署 Node 后端，单安装包开箱即用；同时支持在「设置」中配置自建 `NeteaseCloudMusicApi` 地址兜底。
@@ -43,6 +60,8 @@
   - 支持网易云 `yrc` 逐字歌词、`lrc` 逐行歌词、中文翻译 `tlyric`、日语罗马音 `romalrc` 以及 **AMLL TTML 逐字歌词库**自动优选融合与热门评论浏览。
 
 ## 开发、连续性验证与构建
+
+需要 Flutter 3.50 及以上与 Dart 3.14 及以上。Windows 需要 Visual Studio 的桌面 C++ 开发组件和 Windows SDK。首次构建需下载 NuGet 依赖。安卓工程使用 Java 17。
 
 ```powershell
 # 获取依赖
@@ -59,6 +78,10 @@ flutter test test/liquid_controls_test.dart test/progress_paint_test.dart test/p
 # 首屏占位、封面共用、刷新率与播放条的圆角轨迹
 flutter test test/first_view_test.dart test/first_load_work_test.dart test/startup_test.dart test/cover_source_test.dart
 flutter test test/cadence_and_geometry_test.dart test/dock_contour_test.dart test/lyric_ink_test.dart test/lyric_depth_test.dart
+
+# 双来源、网页边界、更新与播放队列
+flutter test test/spoken_navigation_test.dart test/spoken_library_test.dart test/ximalaya_web_test.dart
+flutter test test/software_update_test.dart test/update_ui_test.dart test/saved_collections_test.dart test/queue_actions_test.dart
 
 # Windows 上的 Android 刷新率单元测试
 Push-Location android

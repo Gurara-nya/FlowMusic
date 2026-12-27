@@ -6,11 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
-import '../../design_system/cover_flow_view.dart';
 import '../../ui/ui.dart';
+import '../../widgets/track_menu.dart';
 import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/plate.dart';
-import '../detail/collection_detail_page.dart';
+import '../explore/explore_page.dart';
 
 // These endpoints have different cache and network latencies. The first
 // usable shelf is allowed to paint before the other requests settle.
@@ -38,7 +38,6 @@ class HomePage extends ConsumerStatefulWidget {
 
 class _HomePageState extends ConsumerState<HomePage> {
   final _scrollController = ScrollController();
-  bool? _manualCoverFlow;
 
   @override
   void dispose() {
@@ -66,7 +65,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     final lists = ref.watch(recommendedPlaylistsProvider);
     final charts = ref.watch(_charts);
     final tracks = songs.value ?? const <Track>[];
-    final playlists = lists.value ?? const <PlaylistSummary>[];
     final toplists = charts.value ?? const <PlaylistSummary>[];
     final failed =
         !songs.hasValue &&
@@ -75,31 +73,13 @@ class _HomePageState extends ConsumerState<HomePage> {
         songs.hasError &&
         lists.hasError &&
         charts.hasError;
-    final (loggedIn, autoCover) = ref.watch(
-      appSettingsProvider.select(
-        (s) => (s.isLoggedIn, s.autoLandscapeCoverFlow),
-      ),
-    );
-    final size = ViewScope.sizeOf(context);
-    final isMobileLandscape = size.width > size.height && size.height < 520;
-    final showCoverFlow = _manualCoverFlow ?? (isMobileLandscape && autoCover);
+    final loggedIn = ref.watch(appSettingsProvider.select((s) => s.isLoggedIn));
     final hPad = context.listInsets.margin;
 
-    return Scaffold(
+    return MusicPage(
       title: '推荐',
       isLoading: songs.isLoading || lists.isLoading || charts.isLoading,
-      iconActions: [
-        IconButtonData(
-          glyph: showCoverFlow ? AppGlyphs.dashboard : MusicGlyphs.coverFlow,
-          tooltip: showCoverFlow ? '切换到推荐货架' : '切换到 3D 封面流',
-          onPressed: () => setState(() => _manualCoverFlow = !showCoverFlow),
-        ),
-        IconButtonData(
-          glyph: AppGlyphs.refresh,
-          tooltip: '刷新推荐',
-          onPressed: _refresh,
-        ),
-      ],
+      onRefresh: _refresh,
       body: Builder(
         builder: (innerContext) {
           final topPad = innerContext.appBarInset + 4;
@@ -131,189 +111,110 @@ class _HomePageState extends ConsumerState<HomePage> {
                       ),
                     ),
                   )
-                : SpringSwap(
-                    key: const ValueKey('home-content'),
-                    resizes: false,
-                    fadeThrough: true,
-                    duration: const Duration(milliseconds: 320),
-                    child: showCoverFlow
-                        ? Padding(
-                            key: const ValueKey('home_cover_flow'),
-                            padding: EdgeInsets.only(top: topPad),
-                            child: CoverFlowView(
-                              items: [
-                                for (final p in playlists)
-                                  CoverFlowItemData(
-                                    id: '${p.id}',
-                                    title: p.name,
-                                    subtitle: p.subtitle,
-                                    coverUrl: p.resizedCover(512),
-                                  ),
-                              ],
-                              bottomInset: bottomPad,
-                              onOpen: (item) {
-                                final pid = int.tryParse(item.id);
-                                final matched = playlists
-                                    .where((p) => p.id == pid)
-                                    .firstOrNull;
-                                if (matched != null) {
-                                  Navigator.of(innerContext).push(
-                                    CollectionRoute<void>(
-                                      builder: (_) => CollectionDetailPage(
-                                        initialTitle: matched.name,
-                                        initialCoverUrl: matched.coverUrl,
-                                        playlistId: matched.id,
-                                      ),
-                                    ),
-                                  );
-                                }
-                              },
-                              onPlay: (item) async {
-                                final pid = int.tryParse(item.id);
-                                if (pid == null) return;
-                                await playShelfPlaylist(
-                                  innerContext,
-                                  ref.read(playerControllerProvider.notifier),
-                                  pid,
-                                );
-                              },
-                            ),
-                          )
-                        : RefreshScrollView(
-                            key: const ValueKey('home_shelves'),
-                            controller: _scrollController,
-                            padding: EdgeInsets.only(
-                              top: topPad,
-                              bottom: bottomPad,
-                            ),
-                            semanticChildCount: 4,
-                            bounces: true,
-                            glyph: MusicGlyphs.musicNote,
-                            onRefresh: _refresh,
-                            sliver: SliverMainAxisGroup(
-                              slivers: [
-                                SliverPadding(
-                                  padding: EdgeInsets.fromLTRB(
-                                    hPad,
-                                    2,
-                                    hPad,
-                                    0,
-                                  ),
-                                  sliver: SliverToBoxAdapter(
-                                    child: _FeaturedFlowingHeroCard(
-                                      songs: tracks,
-                                      loading:
-                                          songs.isLoading && tracks.isEmpty,
-                                      isLoggedIn: loggedIn,
-                                    ),
-                                  ),
-                                ),
-
-                                // 1. Recommended Playlists Shelf (with OpenContainer.zoom!)
-                                SliverPadding(
-                                  padding: EdgeInsets.fromLTRB(
-                                    hPad,
-                                    17,
-                                    hPad,
-                                    10,
-                                  ),
-                                  sliver: SliverToBoxAdapter(
-                                    child: _ShelfHeading(title: '甄选歌单'),
-                                  ),
-                                ),
-                                SliverToBoxAdapter(
-                                  child: _PlaylistSection(
-                                    state: lists,
-                                    inset: hPad,
-                                    retry: () => ref.invalidate(
-                                      recommendedPlaylistsProvider,
-                                    ),
-                                  ),
-                                ),
-
-                                // 2. Multi-column Paged Song Recommendations
-                                if (tracks.isNotEmpty || !songs.hasValue) ...[
-                                  SliverPadding(
-                                    padding: EdgeInsets.fromLTRB(
-                                      hPad,
-                                      12,
-                                      hPad,
-                                      7,
-                                    ),
-                                    sliver: SliverToBoxAdapter(
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: _ShelfHeading(
-                                              title: loggedIn
-                                                  ? '每日歌曲推荐'
-                                                  : '热门新歌',
-                                            ),
-                                          ),
-                                          TonalButton(
-                                            size: TonalButtonSize.compact,
-                                            glyph: MusicGlyphs.play,
-                                            label: '播放全部',
-                                            onPressed: tracks.isEmpty
-                                                ? null
-                                                : () {
-                                                    ref
-                                                        .read(
-                                                          playerControllerProvider
-                                                              .notifier,
-                                                        )
-                                                        .playQueue(tracks);
-                                                  },
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  SliverToBoxAdapter(
-                                    child: SpringSwap(
-                                      resizes: false,
-                                      child: tracks.isEmpty
-                                          ? _PendingSongs(
-                                              inset: hPad,
-                                              retry: songs.hasError
-                                                  ? () => ref.invalidate(_songs)
-                                                  : null,
-                                            )
-                                          : _HorizontalSongColumnsShelf(
-                                              tracks: tracks,
-                                              horizontalInset: hPad,
-                                            ),
-                                    ),
-                                  ),
-                                ],
-
-                                // 3. Official Charts Shelf
-                                if (toplists.isNotEmpty ||
-                                    !charts.hasValue) ...[
-                                  SliverPadding(
-                                    padding: EdgeInsets.fromLTRB(
-                                      hPad,
-                                      24,
-                                      hPad,
-                                      12,
-                                    ),
-                                    sliver: SliverToBoxAdapter(
-                                      child: const _ShelfHeading(
-                                        title: '官方排行榜',
-                                      ),
-                                    ),
-                                  ),
-                                  SliverToBoxAdapter(
-                                    child: _PlaylistSection(
-                                      state: charts,
-                                      inset: hPad,
-                                      retry: () => ref.invalidate(_charts),
-                                    ),
-                                  ),
-                                ],
-                              ],
+                : RefreshScrollView(
+                    key: const ValueKey('home_shelves'),
+                    controller: _scrollController,
+                    padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
+                    semanticChildCount: 4,
+                    bounces: true,
+                    glyph: MusicGlyphs.musicNote,
+                    onRefresh: _refresh,
+                    sliver: SliverMainAxisGroup(
+                      slivers: [
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 0),
+                          sliver: SliverToBoxAdapter(
+                            child: _FeaturedFlowingHeroCard(
+                              songs: tracks,
+                              loading: songs.isLoading && tracks.isEmpty,
+                              isLoggedIn: loggedIn,
                             ),
                           ),
+                        ),
+
+                        // 1. Recommended Playlists Shelf (with OpenContainer.zoom!)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(hPad, 17, hPad, 10),
+                          sliver: SliverToBoxAdapter(
+                            child: _ShelfHeading(title: '甄选歌单'),
+                          ),
+                        ),
+                        SliverToBoxAdapter(
+                          child: _PlaylistSection(
+                            state: lists,
+                            inset: hPad,
+                            retry: () =>
+                                ref.invalidate(recommendedPlaylistsProvider),
+                          ),
+                        ),
+
+                        // 2. Multi-column Paged Song Recommendations
+                        if (tracks.isNotEmpty || !songs.hasValue) ...[
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 7),
+                            sliver: SliverToBoxAdapter(
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: _ShelfHeading(
+                                      title: loggedIn ? '每日歌曲推荐' : '热门新歌',
+                                    ),
+                                  ),
+                                  TonalButton(
+                                    size: TonalButtonSize.compact,
+                                    glyph: MusicGlyphs.play,
+                                    label: '播放全部',
+                                    onPressed: tracks.isEmpty
+                                        ? null
+                                        : () {
+                                            ref
+                                                .read(
+                                                  playerControllerProvider
+                                                      .notifier,
+                                                )
+                                                .playQueue(tracks);
+                                          },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          SliverToBoxAdapter(
+                            child: SpringSwap(
+                              resizes: false,
+                              child: tracks.isEmpty
+                                  ? _PendingSongs(
+                                      inset: hPad,
+                                      retry: songs.hasError
+                                          ? () => ref.invalidate(_songs)
+                                          : null,
+                                    )
+                                  : _HorizontalSongColumnsShelf(
+                                      tracks: tracks,
+                                      horizontalInset: hPad,
+                                    ),
+                            ),
+                          ),
+                        ],
+
+                        // 3. Official Charts Shelf
+                        if (toplists.isNotEmpty || !charts.hasValue) ...[
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 12),
+                            sliver: SliverToBoxAdapter(
+                              child: const _ShelfHeading(title: '官方排行榜'),
+                            ),
+                          ),
+                          SliverToBoxAdapter(
+                            child: _PlaylistSection(
+                              state: charts,
+                              inset: hPad,
+                              retry: () => ref.invalidate(_charts),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
           );
         },
@@ -840,74 +741,77 @@ class _CompactOpticalSongRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
 
-    return PressSurface(
-      fill: isCurrent
-          ? colorScheme.primary.withValues(alpha: 0.10)
-          : Colors.transparent,
-      shape: AppShape.all(FlowRadius.row),
-      onPressed: onPlay,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          vertical: FlowGeometry.rowInset,
-          horizontal: FlowGeometry.rowInset,
-        ),
-        child: Row(
-          children: [
-            TrackArtwork(track: track, current: isCurrent),
-            const SizedBox(width: FlowGeometry.gap),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    track.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.subheadline
-                        .of(context, emphasized: true)
-                        .copyWith(
-                          color: isCurrent
-                              ? Color.lerp(
-                                  colorScheme.onSurface,
-                                  colorScheme.primary,
-                                  .50,
-                                )
-                              : null,
-                        ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    track.artistNames,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.caption1
-                        .of(context)
-                        .copyWith(color: colorScheme.onSurfaceVariant),
-                  ),
-                ],
+    return TrackMenu(
+      track: track,
+      child: PressSurface(
+        fill: isCurrent
+            ? colorScheme.primary.withValues(alpha: 0.10)
+            : Colors.transparent,
+        shape: AppShape.all(FlowRadius.row),
+        onPressed: onPlay,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            vertical: FlowGeometry.rowInset,
+            horizontal: FlowGeometry.rowInset,
+          ),
+          child: Row(
+            children: [
+              TrackArtwork(track: track, current: isCurrent),
+              const SizedBox(width: FlowGeometry.gap),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      track.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.subheadline
+                          .of(context, emphasized: true)
+                          .copyWith(
+                            color: isCurrent
+                                ? Color.lerp(
+                                    colorScheme.onSurface,
+                                    colorScheme.primary,
+                                    .50,
+                                  )
+                                : null,
+                          ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      track.artistNames,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: colorScheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            LiftedPress(
-              child: PressSurface(
-                fill: Colors.transparent,
-                shape: AppShape.circle,
-                onPressed: onLike,
-                child: SizedBox(
-                  width: FlowGeometry.thumb,
-                  height: FlowGeometry.thumb,
-                  child: Center(
-                    child: ChangingGlyph(
-                      isLiked ? MusicGlyphs.heartSolid : MusicGlyphs.heart,
-                      size: 17,
-                      color: isLiked
-                          ? colorScheme.primary
-                          : colorScheme.onSurfaceVariant,
+              LiftedPress(
+                child: PressSurface(
+                  fill: Colors.transparent,
+                  shape: AppShape.circle,
+                  onPressed: onLike,
+                  child: SizedBox(
+                    width: FlowGeometry.thumb,
+                    height: FlowGeometry.thumb,
+                    child: Center(
+                      child: ChangingGlyph(
+                        isLiked ? MusicGlyphs.heartSolid : MusicGlyphs.heart,
+                        size: 17,
+                        color: isLiked
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

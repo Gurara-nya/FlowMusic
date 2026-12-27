@@ -6,17 +6,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 
 import '../../app/routes.dart';
+import '../../core/library/saved_collections.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
 import '../../design_system/artwork_palette.dart';
-import '../../design_system/cover_flow_view.dart';
 import '../../ui/ui.dart';
+import '../../widgets/track_menu.dart';
 
-/// Artwork-tinted Playlist / Album / Local-Collection detail page built on
-/// PaperBase's optical `Scaffold` (with water-droplet in-bar search morphing,
-/// `SuperSliverList` 120fps virtualization, `PressSurface` sparkle rows,
-/// and continuous `SpringSwap` into 3D Cover Flow).
+/// Cover-tinted collection with in-place track search and pull-down return.
 class CollectionDetailPage extends ConsumerStatefulWidget {
   const CollectionDetailPage({
     super.key,
@@ -70,11 +68,11 @@ class CollectionDetailPage extends ConsumerStatefulWidget {
 class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
   CollectionDetailData? _detail;
   bool _loading = true;
+  int _request = 0;
   String? _error;
   ArtworkColors _palette = ArtworkColors.fallback;
   String _filterQuery = '';
   final _revealed = <int>{};
-  bool? _manualCoverFlowOverride;
   final _tracks = PullDownController();
   final _information = PullDownController();
 
@@ -99,6 +97,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
   }
 
   Future<void> _loadData() async {
+    final request = ++_request;
     if (widget.preloadedDetail != null) {
       _detail = widget.preloadedDetail;
       _loading = false;
@@ -116,19 +115,43 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
       final loaded = widget.albumId != null
           ? await client.fetchAlbumDetail(widget.albumId!)
           : await client.fetchPlaylistDetail(widget.playlistId!);
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _detail = loaded;
         _loading = false;
       });
       _extractPalette(_sleeve);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
+      if (_detail != null) {
+        BannerHost.maybeOf(context)
+            ?.show('刷新失败，已保留当前曲目', level: BannerLevel.warning);
+      }
       setState(() {
         _error = e.toString();
         _loading = false;
       });
     }
+  }
+
+  Future<void> _refreshCollection() async {
+    if (_loading) return;
+    if (widget.preloadedDetail != null) {
+      setState(() => _loading = true);
+      try {
+        await ref.read(playerControllerProvider.notifier).reloadLocalLibrary();
+        if (mounted) BannerHost.maybeOf(context)?.show('已更新本机曲目');
+      } catch (_) {
+        if (mounted) {
+          BannerHost.maybeOf(context)
+              ?.show('刷新失败，已保留当前曲目', level: BannerLevel.warning);
+        }
+      } finally {
+        if (mounted) setState(() => _loading = false);
+      }
+      return;
+    }
+    await _loadData();
   }
 
   Future<void> _extractPalette(String? coverUrl) async {
@@ -141,21 +164,28 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final size = ViewScope.sizeOf(context);
     final mobile = ViewScope.isMobileOf(context);
-    final isMobileLandscape = size.width > size.height && size.height < 520;
-    final autoCf = ref.watch(
-      appSettingsProvider.select((s) => s.autoLandscapeCoverFlow),
-    );
-    final showCoverFlow =
-        _manualCoverFlowOverride ?? (isMobileLandscape && autoCf);
 
     final playback = ref.watch(libraryPresentationProvider);
     final controller = ref.read(playerControllerProvider.notifier);
     final colorScheme = context.colorScheme;
     final isDark = colorScheme.brightness == Brightness.dark;
 
-    final detail = _detail;
+    final local = widget.preloadedDetail;
+    final currentTracks = switch (local?.id) {
+      -1 => playback.likedTracks,
+      -2 => playback.recentTracks,
+      _ => null,
+    };
+    final detail = local == null || currentTracks == null
+        ? _detail
+        : CollectionDetailData(
+            id: local.id,
+            title: local.title,
+            subtitle: '本机记录 · ${currentTracks.length} 首',
+            coverUrl: currentTracks.firstOrNull?.coverUrl ?? local.coverUrl,
+            tracks: currentTracks,
+          );
     final displayDetail =
         detail ??
         CollectionDetailData(
@@ -182,20 +212,17 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
 
     return Scaffold(
       title: displayDetail.title,
-      isLoading: false,
-      searchState:
-          (detail != null && detail.tracks.length > 4 && !showCoverFlow)
-          ? AppBarSearchState(onSearch: (q) => setState(() => _filterQuery = q))
-          : null,
+      isLoading: _loading,
+      searchInBar: true,
+      searchState: AppBarSearchState(
+        onSearch: (q) => setState(() => _filterQuery = q),
+      ),
       iconActions: [
-        if (detail != null && detail.tracks.isNotEmpty)
-          IconButtonData(
-            glyph: showCoverFlow ? AppGlyphs.dashboard : MusicGlyphs.coverFlow,
-            tooltip: showCoverFlow ? '切换到曲目列表' : '切换到 3D 封面流',
-            onPressed: () {
-              setState(() => _manualCoverFlowOverride = !showCoverFlow);
-            },
-          ),
+        IconButtonData(
+          glyph: AppGlyphs.refresh,
+          tooltip: '刷新',
+          onPressed: _refreshCollection,
+        ),
       ],
       body: Builder(
         builder: (innerContext) {
@@ -250,78 +277,35 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                 ),
               ),
 
-              SpringSwap(
-                resizes: false,
-                fadeThrough: true,
-                duration: const Duration(milliseconds: 320),
-                child: showCoverFlow && detail != null
-                    ? Padding(
-                        key: const ValueKey('detail_cover_flow'),
-                        padding: EdgeInsets.only(top: topPad),
-                        child: CoverFlowView(
-                          items: [
-                            for (final t in detail.tracks)
-                              CoverFlowItemData(
-                                id: '${t.id}',
-                                title: t.name,
-                                subtitle: '${t.artistNames} · ${t.album.name}',
-                                coverUrl: t.resizedCover(512),
-                              ),
-                          ],
-                          bottomInset: bottomPad,
-                          onOpen: (item) {
-                            final idx = detail.tracks.indexWhere(
-                              (t) => '${t.id}' == item.id,
-                            );
-                            if (idx >= 0) {
-                              controller.selectTrack(detail.tracks, idx);
-                            }
-                          },
-                          onPlay: (item) {
-                            final idx = detail.tracks.indexWhere(
-                              (t) => '${t.id}' == item.id,
-                            );
-                            if (idx >= 0) {
-                              controller.selectTrack(detail.tracks, idx);
-                            }
-                          },
+              _CollectionLayout(
+                key: const ValueKey('detail_content'),
+                mobile: mobile,
+                top: topPad,
+                bottom: bottomPad,
+                inset: headerPad,
+                songs: _tracks,
+                information: _information,
+                header: (width, vertical, artSide) => _buildHeroHeader(
+                  innerContext,
+                  displayDetail,
+                  controller,
+                  mobile: vertical,
+                  width: width,
+                  artSide: artSide,
+                ),
+                tracks: _loading && detail == null
+                    ? const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 36),
+                          child: Center(child: ActivityIndicator()),
                         ),
                       )
-                    : _CollectionLayout(
-                        key: const ValueKey('detail_content'),
-                        mobile: mobile,
-                        top: topPad,
-                        bottom: bottomPad,
-                        inset: headerPad,
-                        songs: _tracks,
-                        information: _information,
-                        header: (width, vertical, artSide) => _buildHeroHeader(
-                          innerContext,
-                          displayDetail,
-                          controller,
-                          mobile: vertical,
-                          width: width,
-                          artSide: artSide,
-                        ),
-                        tracks: _loading && detail == null
-                            ? const SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: EdgeInsets.symmetric(vertical: 36),
-                                  child: Center(child: ActivityIndicator()),
-                                ),
-                              )
-                            : _songs(
-                                displayDetail,
-                                filteredTracks,
-                                playback,
-                                controller,
-                                EdgeInsets.fromLTRB(
-                                  listPad,
-                                  0,
-                                  listPad,
-                                  bottomPad,
-                                ),
-                              ),
+                    : _songs(
+                        displayDetail,
+                        filteredTracks,
+                        playback,
+                        controller,
+                        EdgeInsets.fromLTRB(listPad, 0, listPad, bottomPad),
                       ),
               ),
             ],
@@ -386,7 +370,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
             ? (width * .47).clamp(164.0, 222.0)
             : (width * .34).clamp(188.0, 264.0));
 
-    final coverBox = ArtworkHero(
+    final artwork = ArtworkHero(
       child: DecoratedBox(
         decoration: ShapeDecoration(
           shape: AppShape.all(FlowRadius.album),
@@ -418,6 +402,30 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
           ),
         ),
       ),
+    );
+
+    final remoteId = widget.albumId ?? widget.playlistId;
+    final coverBox = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        artwork,
+        if (remoteId != null && remoteId > 0)
+          PositionedDirectional(
+            end: 8,
+            bottom: 8,
+            child: _SaveButton(
+              item: SavedCollection(
+                id: remoteId,
+                kind: widget.albumId == null
+                    ? CollectionKind.playlist
+                    : CollectionKind.album,
+                title: detail.title,
+                subtitle: _detail?.subtitle ?? widget.initialSubtitle ?? '',
+                coverUrl: cover,
+              ),
+            ),
+          ),
+      ],
     );
 
     final metaColumn = Column(
@@ -649,117 +657,173 @@ class _DetailTrackRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
 
-    return PressSurface(
-      fill: isCurrent
-          ? colorScheme.primary.withValues(alpha: 0.10)
-          : Colors.transparent,
-      shape: AppShape.all(FlowRadius.row),
-      onPressed: onPlay,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: FlowGeometry.rowInset,
-          vertical: 8,
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 28,
-              child: Text(
-                '${index + 1}',
-                textAlign: TextAlign.center,
+    return TrackMenu(
+      track: track,
+      child: PressSurface(
+        fill: isCurrent
+            ? colorScheme.primary.withValues(alpha: 0.10)
+            : Colors.transparent,
+        shape: AppShape.all(FlowRadius.row),
+        onPressed: onPlay,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: FlowGeometry.rowInset,
+            vertical: 8,
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 28,
+                child: Text(
+                  '${index + 1}',
+                  textAlign: TextAlign.center,
+                  style: AppTextStyle.caption1
+                      .of(context, emphasized: isCurrent)
+                      .copyWith(
+                        color: isCurrent
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TrackArtwork(
+                track: track,
+                current: isCurrent,
+                side: FlowGeometry.thumb,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      track.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.subheadline
+                          .of(context, emphasized: true)
+                          .copyWith(
+                            color: isCurrent ? colorScheme.primary : null,
+                          ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${track.artistNames} · ${track.album.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: colorScheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              if (track.isVipTrack)
+                Container(
+                  margin: const EdgeInsets.only(right: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
+                  decoration: ShapeDecoration(
+                    shape: RoundedSuperellipseBorder(
+                      borderRadius: AppRadius.all(4),
+                      side: BorderSide(
+                        color: colorScheme.primary.withValues(alpha: 0.5),
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    'VIP',
+                    style: AppTextStyle.caption2
+                        .of(context, emphasized: true)
+                        .copyWith(color: colorScheme.primary),
+                  ),
+                ),
+              LiftedPress(
+                child: PressSurface(
+                  fill: Colors.transparent,
+                  shape: AppShape.circle,
+                  onPressed: onLike,
+                  child: SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: Center(
+                      child: ChangingGlyph(
+                        isLiked ? MusicGlyphs.heartSolid : MusicGlyphs.heart,
+                        size: 17,
+                        color: isLiked
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                track.formattedDuration,
                 style: AppTextStyle.caption1
-                    .of(context, emphasized: isCurrent)
+                    .of(context)
                     .copyWith(
-                      color: isCurrent
-                          ? colorScheme.primary
-                          : colorScheme.onSurfaceVariant,
+                      color: colorScheme.onSurfaceVariant,
                       fontFeatures: const [ui.FontFeature.tabularFigures()],
                     ),
               ),
-            ),
-            const SizedBox(width: 8),
-            TrackArtwork(
-              track: track,
-              current: isCurrent,
-              side: FlowGeometry.thumb,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    track.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.subheadline
-                        .of(context, emphasized: true)
-                        .copyWith(
-                          color: isCurrent ? colorScheme.primary : null,
-                        ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${track.artistNames} · ${track.album.name}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.caption1
-                        .of(context)
-                        .copyWith(color: colorScheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-            ),
-            if (track.isVipTrack)
-              Container(
-                margin: const EdgeInsets.only(right: 6),
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                decoration: ShapeDecoration(
-                  shape: RoundedSuperellipseBorder(
-                    borderRadius: AppRadius.all(4),
-                    side: BorderSide(
-                      color: colorScheme.primary.withValues(alpha: 0.5),
-                    ),
-                  ),
-                ),
-                child: Text(
-                  'VIP',
-                  style: AppTextStyle.caption2
-                      .of(context, emphasized: true)
-                      .copyWith(color: colorScheme.primary),
-                ),
-              ),
-            LiftedPress(
-              child: PressSurface(
-                fill: Colors.transparent,
-                shape: AppShape.circle,
-                onPressed: onLike,
-                child: SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: Center(
-                    child: ChangingGlyph(
-                      isLiked ? MusicGlyphs.heartSolid : MusicGlyphs.heart,
-                      size: 17,
-                      color: isLiked
-                          ? colorScheme.primary
-                          : colorScheme.onSurfaceVariant,
-                    ),
-                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SaveButton extends ConsumerWidget {
+  const _SaveButton({required this.item});
+  final SavedCollection item;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final saved = ref.watch(
+      savedCollectionsProvider.select((s) => s.any((e) => e.key == item.key)),
+    );
+    final label = saved ? '取消收藏${item.kind.label}' : '收藏${item.kind.label}';
+    return Semantics(
+      label: label,
+      button: true,
+      toggled: saved,
+      child: Tooltip(
+        message: label,
+        child: ElasticPress(
+          child: PressSurface(
+            key: const ValueKey('save-collection'),
+            fill: const Color(0xA8000000),
+            shape: AppShape.circle,
+            onPressed: () async {
+              final ok = await ref
+                  .read(savedCollectionsProvider.notifier)
+                  .toggle(item);
+              if (!context.mounted) return;
+              if (ok) {
+                BannerHost.maybeOf(context)?.show(saved ? '已取消收藏' : '已收藏到音乐库');
+              } else {
+                BannerHost.maybeOf(context)
+                    ?.show('无法保存收藏，请重试', level: BannerLevel.warning);
+              }
+            },
+            child: SizedBox.square(
+              dimension: 44,
+              child: Center(
+                child: ChangingGlyph(
+                  saved ? Glyphs.check : AppGlyphs.star,
+                  size: 22,
+                  color: const Color(0xffffffff),
                 ),
               ),
             ),
-            const SizedBox(width: 4),
-            Text(
-              track.formattedDuration,
-              style: AppTextStyle.caption1
-                  .of(context)
-                  .copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    fontFeatures: const [ui.FontFeature.tabularFigures()],
-                  ),
-            ),
-          ],
+          ),
         ),
       ),
     );

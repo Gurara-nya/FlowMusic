@@ -426,7 +426,7 @@ Future<T?> showModalSideSheet<T>({
 }) {
   assert(debugCheckHasMediaQuery(context));
 
-  final navigator = sheetNavigatorOf(context);
+  final navigator = overlayNavigatorOf(context);
   final localizations = UiLocalizations.of(context);
   return navigator.push(
     ModalSideSheetRoute<T>(

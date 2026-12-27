@@ -55,7 +55,30 @@ add_subdirectory("runner")
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
+# Share NuGet across the audio and embedded browser plugins, even when
+# the build machine has no global installation. Pin the official executable.
+find_program(NUGET nuget)
+if(NOT NUGET)
+  include(FetchContent)
+  FetchContent_Declare(nuget
+    URL "https://dist.nuget.org/win-x86-commandline/v6.5.0/nuget.exe"
+    URL_HASH SHA256=d5fce5185de92b7356ea9264b997a620e35c6f6c3c061e471e0dc3a84b3d74fd
+    DOWNLOAD_NO_EXTRACT true
+  )
+  FetchContent_MakeAvailable(nuget)
+  set(NUGET "${nuget_SOURCE_DIR}/nuget.exe")
+endif()
+
 include(flutter/generated_plugins.cmake)
+
+# flutter_inappwebview_windows 0.7 uses C++17 C++/WinRT. VS 2026's
+# STL1011 deprecates its experimental coroutine header. Scope the opt-in
+# to this dependency, leaving all application and audio targets untouched.
+if(MSVC AND TARGET flutter_inappwebview_windows_plugin)
+  target_compile_definitions(flutter_inappwebview_windows_plugin PRIVATE
+    _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+  target_compile_options(flutter_inappwebview_windows_plugin PRIVATE /MP4)
+endif()
 
 # C++/WinRT needs standard coroutines on current MSVC. Keep the Flutter
 # runner and the other plugins on their original language standard.
