@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../app/messages.dart';
 import '../core/models/music_models.dart';
 import '../core/player/player_controller.dart';
+import '../features/detail/anchor_detail_page.dart';
+import '../features/detail/collection_detail_page.dart';
 import '../ui/ui.dart';
 
 /// Touch holds, secondary clicks and the keyboard menu key share one list.
@@ -54,6 +56,26 @@ class TrackMenu extends ConsumerWidget {
           glyph: liked ? MusicGlyphs.heartSolid : MusicGlyphs.heart,
           onPressed: () => player.toggleLike(track),
         ),
+        if (queueIndex == null && track.album.id > 0)
+          PopupMenuItem(
+            label: spoken ? '查看所属专辑' : '查看专辑',
+            glyph: MusicGlyphs.album,
+            onPressed: () => CollectionDetailPage.openAlbum(context, track.album),
+          ),
+        if (queueIndex == null &&
+            spoken &&
+            (track.artists.firstOrNull?.id ?? 0) > 0)
+          PopupMenuItem(
+            label: '查看主播主页',
+            glyph: MusicGlyphs.user,
+            onPressed: () => AnchorDetailPage.open(
+              context,
+              AnchorSummary(
+                uid: track.artists.first.id,
+                nickname: track.artists.first.name,
+              ),
+            ),
+          ),
         PopupMenuItem(
           label: spoken ? '复制标题' : '复制歌名',
           glyph: AppGlyphs.copy,

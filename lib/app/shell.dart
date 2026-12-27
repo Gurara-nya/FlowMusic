@@ -384,6 +384,7 @@ class _SourcePages extends ConsumerWidget {
       itemCount: FlowSource.values.length,
       axis: Axis.horizontal,
       distance: 24,
+      retainDuringTransition: (_, entering) => !entering,
       pageBuilder: (context, index, active) => TickerMode(
         enabled: active,
         child: ExcludeFocus(

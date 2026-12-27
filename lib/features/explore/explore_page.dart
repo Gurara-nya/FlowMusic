@@ -10,9 +10,11 @@ import '../../core/player/player_controller.dart';
 import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
 import '../../ui/ui.dart';
+import '../../widgets/expandable_text_card.dart';
 import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/source_title.dart';
 import '../../widgets/track_menu.dart';
+import '../detail/anchor_detail_page.dart';
 import '../detail/collection_detail_page.dart';
 
 final hotKeywordsProvider =
@@ -23,17 +25,21 @@ final hotKeywordsProvider =
     });
 
 final exploreCategoryPlaylistsProvider =
-    FutureProvider.family<List<PlaylistSummary>, (MusicPlatformId, String)>((
+    FutureProvider.family<List<PlaylistSummary>, (MusicPlatformId, String, int)>((
       ref,
       arg,
     ) async {
-      final (platform, category) = arg;
+      final (platform, category, sort) = arg;
       return ref
           .watch(musicProviderByIdProvider(platform))
-          .fetchCategoryPlaylists(category: category, limit: 24);
+          .fetchSortedCategoryPlaylists(
+            category: category,
+            limit: 24,
+            sort: sort,
+          );
     });
 
-enum _SearchKind { songs, playlists, albums }
+enum _SearchKind { songs, playlists, albums, anchors }
 
 class ExplorePage extends StatelessWidget {
   const ExplorePage({super.key});
@@ -86,14 +92,18 @@ class _MusicPageState extends ConsumerState<MusicPage> {
   ];
 
   String _selectedCategory = '全部';
+  int _selectedSort = 1;
   String _activeQuery = '';
   int _queryToken = 0;
+  int _suggestToken = 0;
   String? _displayedQuery;
   bool _isSearching = false;
   String? _searchError;
   SearchResultBundle _searchResult = const SearchResultBundle();
+  SearchSuggestBundle _suggestions = const SearchSuggestBundle();
   _SearchKind _searchKind = _SearchKind.songs;
   Timer? _debounce;
+  Timer? _suggestDebounce;
 
   List<String> _categoriesFor(MusicPlatformId platform) =>
       platform == MusicPlatformId.ximalaya
@@ -102,7 +112,9 @@ class _MusicPageState extends ConsumerState<MusicPage> {
 
   void _onSearchQueryChanged(String raw, {bool immediately = false}) {
     _debounce?.cancel();
+    _suggestDebounce?.cancel();
     final token = ++_queryToken;
+    final sToken = ++_suggestToken;
     final q = raw.trim();
     final starting = _activeQuery.isEmpty && q.isNotEmpty;
     final platform = ref.read(browsePlatformProvider);
@@ -110,15 +122,29 @@ class _MusicPageState extends ConsumerState<MusicPage> {
       _activeQuery = q;
       _searchError = null;
       _isSearching = q.isNotEmpty;
+      if (q.isEmpty) {
+        _suggestions = const SearchSuggestBundle();
+      }
       if (starting) {
         _searchKind = platform == MusicPlatformId.ximalaya
             ? _SearchKind.playlists
             : _SearchKind.songs;
         _displayedQuery = null;
         _searchResult = const SearchResultBundle();
+        _suggestions = const SearchSuggestBundle();
       }
     });
     if (q.isEmpty) return;
+    if (platform == MusicPlatformId.ximalaya) {
+      if (immediately) {
+        unawaited(_resolveSuggestions(q, sToken, platform));
+      } else {
+        _suggestDebounce = Timer(
+          const Duration(milliseconds: 120),
+          () => _resolveSuggestions(q, sToken, platform),
+        );
+      }
+    }
     if (immediately) {
       unawaited(_resolveSearch(q, token, platform));
     } else {
@@ -127,6 +153,20 @@ class _MusicPageState extends ConsumerState<MusicPage> {
         () => _resolveSearch(q, token, platform),
       );
     }
+  }
+
+  Future<void> _resolveSuggestions(
+    String q,
+    int token,
+    MusicPlatformId platform,
+  ) async {
+    try {
+      final res = await ref
+          .read(musicProviderByIdProvider(platform))
+          .fetchSearchSuggestions(q);
+      if (!mounted || token != _suggestToken) return;
+      setState(() => _suggestions = res);
+    } catch (_) {}
   }
 
   Future<void> _resolveSearch(
@@ -156,6 +196,7 @@ class _MusicPageState extends ConsumerState<MusicPage> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _suggestDebounce?.cancel();
     super.dispose();
   }
 
@@ -180,7 +221,11 @@ class _MusicPageState extends ConsumerState<MusicPage> {
         await Future.wait<Object>([
           ref.refresh(hotKeywordsProvider(platform).future),
           ref.refresh(
-            exploreCategoryPlaylistsProvider((platform, category)).future,
+            exploreCategoryPlaylistsProvider((
+              platform,
+              category,
+              platform == MusicPlatformId.ximalaya ? _selectedSort : 1,
+            )).future,
           ),
         ]);
       }
@@ -232,6 +277,7 @@ class _MusicPageState extends ConsumerState<MusicPage> {
             itemCount: 2,
             distance: 16,
             axis: Axis.vertical,
+            retainDuringTransition: (_, entering) => !entering,
             pageBuilder: (context, index, active) => TickerMode(
               enabled: active,
               child: index == 0
@@ -270,11 +316,16 @@ class _MusicPageState extends ConsumerState<MusicPage> {
     final activeCategory = categories.contains(_selectedCategory)
         ? _selectedCategory
         : categories.first;
+    final isSpoken = platform == MusicPlatformId.ximalaya;
+    final effectiveSort = isSpoken ? _selectedSort : 1;
     final categoryPlaylists = ref.watch(
-      exploreCategoryPlaylistsProvider((platform, activeCategory)),
+      exploreCategoryPlaylistsProvider((
+        platform,
+        activeCategory,
+        effectiveSort,
+      )),
     );
     final colorScheme = context.colorScheme;
-    final isSpoken = platform == MusicPlatformId.ximalaya;
 
     return CustomScrollView(
       key: const ValueKey('explore_browse'),
@@ -336,7 +387,7 @@ class _MusicPageState extends ConsumerState<MusicPage> {
           ),
         ),
 
-        // Category pills strip
+        // Category pills strip with spring highlight & auto-centering
         SliverToBoxAdapter(
           child: SizedBox(
             height: 18 + MediaQuery.textScalerOf(context).scale(20),
@@ -348,42 +399,61 @@ class _MusicPageState extends ConsumerState<MusicPage> {
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 final cat = categories[index];
-                final selected = cat == activeCategory;
-                return LiftedPress(
-                  child: PressSurface(
-                    fill: selected
-                        ? colorScheme.primary
-                        : SurfaceLevel.card.colorOf(colorScheme),
-                    shape: AppShape.full,
-                    onPressed: () => setState(() => _selectedCategory = cat),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 15,
-                        vertical: 8,
-                      ),
-                      child: Center(
-                        child: Text(
-                          cat,
-                          style: AppTextStyle.footnote
-                              .of(context, emphasized: true)
-                              .copyWith(
-                                color: selected
-                                    ? colorScheme.onPrimary
-                                    : colorScheme.onSurface,
-                              ),
-                        ),
-                      ),
-                    ),
+                return SpringChoicePill(
+                  key: ValueKey('cat-$cat'),
+                  label: cat,
+                  selected: cat == activeCategory,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 15,
+                    vertical: 8,
                   ),
+                  onPressed: () => setState(() => _selectedCategory = cat),
                 );
               },
             ),
           ),
         ),
 
+        if (isSpoken)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 0),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                children: [
+                  Text(
+                    '排序',
+                    style: AppTextStyle.caption1
+                        .of(context, emphasized: true)
+                        .copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(width: 10),
+                  for (final (sortId, sortLabel)
+                      in XimalayaClient.categorySorts) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: SpringChoicePill(
+                        key: ValueKey('xm-sort-$sortId'),
+                        label: sortLabel,
+                        compact: true,
+                        autoCenter: false,
+                        selected: _selectedSort == sortId,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 5,
+                        ),
+                        onPressed: () =>
+                            setState(() => _selectedSort = sortId),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
         // Category Playlists / Albums Responsive Grid (each card uses OpenContainer.zoom!)
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(hPad, 18, hPad, bottomPad),
+          padding: EdgeInsets.fromLTRB(hPad, 16, hPad, bottomPad),
           sliver: SliverToBoxAdapter(
             child: SpringSwap(
               fadeThrough: true,
@@ -396,7 +466,7 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                   child: Text('加载分类${isSpoken ? "专辑" : "歌单"}失败：$e'),
                 ),
                 data: (playlists) => PlaylistGrid(
-                  key: ValueKey((platform, activeCategory)),
+                  key: ValueKey((platform, activeCategory, effectiveSort)),
                   items: playlists,
                 ),
               ),
@@ -423,9 +493,13 @@ class _MusicPageState extends ConsumerState<MusicPage> {
     final colorScheme = context.colorScheme;
     final isSpoken = platform == MusicPlatformId.ximalaya;
 
-    final effectiveKind = isSpoken && _searchKind == _SearchKind.albums
-        ? _SearchKind.playlists
-        : _searchKind;
+    final effectiveKind = isSpoken
+        ? (_searchKind == _SearchKind.albums
+              ? _SearchKind.playlists
+              : _searchKind)
+        : (_searchKind == _SearchKind.anchors
+              ? _SearchKind.songs
+              : _searchKind);
 
     final segments = isSpoken
         ? <(_SearchKind, String)>[
@@ -436,6 +510,10 @@ class _MusicPageState extends ConsumerState<MusicPage> {
             (
               _SearchKind.songs,
               cramped ? '声音' : '声音 (${result.tracks.length})',
+            ),
+            (
+              _SearchKind.anchors,
+              cramped ? '主播' : '主播 (${result.anchors.length})',
             ),
           ]
         : <(_SearchKind, String)>[
@@ -454,7 +532,11 @@ class _MusicPageState extends ConsumerState<MusicPage> {
           ];
 
     final stageIndex = isSpoken
-        ? (effectiveKind == _SearchKind.songs ? 1 : 0)
+        ? switch (effectiveKind) {
+            _SearchKind.songs => 1,
+            _SearchKind.anchors => 2,
+            _ => 0,
+          }
         : effectiveKind.index;
 
     Widget buildTrackList() => CustomScrollView(
@@ -506,7 +588,12 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '${t.artistNames} · ${t.album.name}',
+                                [
+                                  t.artistNames,
+                                  t.album.name,
+                                  if (t.playCount >= 1000)
+                                    '${formatCompactCount(t.playCount)}播放',
+                                ].join(' · '),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTextStyle.caption1
@@ -570,11 +657,145 @@ class _MusicPageState extends ConsumerState<MusicPage> {
       child: PlaylistGrid(items: result.playlists),
     );
 
+    Widget buildAnchorList() {
+      if (result.anchors.isEmpty) {
+        return const Center(child: Text('未找到相关主播'));
+      }
+      return CustomScrollView(
+        physics: const BouncingScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 6, hPad, bottomPad),
+            sliver: SuperSliverList(
+              extentEstimation: (index, _) => 68.0,
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final anchor = result.anchors[index];
+                final avatar = anchor.resizedAvatar(256);
+                return PressSurface(
+                  fill: Colors.transparent,
+                  shape: AppShape.all(FlowRadius.row),
+                  onPressed: () => AnchorDetailPage.open(context, anchor),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: FlowGeometry.rowInset,
+                      vertical: 9,
+                    ),
+                    child: Row(
+                      children: [
+                        ClipOval(
+                          child: (avatar != null && avatar.isNotEmpty)
+                              ? MusicArtwork.network(
+                                  avatar,
+                                  width: 48,
+                                  height: 48,
+                                )
+                              : Container(
+                                  width: 48,
+                                  height: 48,
+                                  color: colorScheme.primary.withValues(
+                                    alpha: 0.16,
+                                  ),
+                                  child: Center(
+                                    child: GlyphIcon(
+                                      MusicGlyphs.user,
+                                      size: 22,
+                                      color: colorScheme.primary,
+                                    ),
+                                  ),
+                                ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      anchor.nickname,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyle.subheadline.of(
+                                        context,
+                                        emphasized: true,
+                                      ),
+                                    ),
+                                  ),
+                                  if (anchor.isVerified ||
+                                      anchor.anchorGrade > 0)
+                                    Container(
+                                      margin: const EdgeInsets.only(left: 6),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: ShapeDecoration(
+                                        color: colorScheme.primary.withValues(
+                                          alpha: 0.14,
+                                        ),
+                                        shape: AppShape.full,
+                                      ),
+                                      child: Text(
+                                        anchor.anchorGrade > 0
+                                            ? 'LV.${anchor.anchorGrade}'
+                                            : '认证',
+                                        style: AppTextStyle.caption2
+                                            .of(context, emphasized: true)
+                                            .copyWith(
+                                              color: colorScheme.primary,
+                                            ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                [
+                                  anchor.statsLine,
+                                  if (anchor.description != null &&
+                                      anchor.description!.isNotEmpty)
+                                    anchor.description!,
+                                ].join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyle.caption1
+                                    .of(context)
+                                    .copyWith(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        GlyphIcon(
+                          AppGlyphs.chevronForward,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }, childCount: result.anchors.length),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final suggestWords = [
+      for (final w in _suggestions.keywords)
+        if (w.toLowerCase() != _activeQuery.toLowerCase()) w,
+    ];
+    final showSuggestStrip =
+        isSpoken &&
+        (_suggestions.albums.isNotEmpty || suggestWords.isNotEmpty);
+
     return Column(
       key: const ValueKey('explore_search'),
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 10),
+          padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 8),
           child: Row(
             children: [
               Expanded(
@@ -598,6 +819,102 @@ class _MusicPageState extends ConsumerState<MusicPage> {
             ],
           ),
         ),
+        SpringReveal(
+          visible: showSuggestStrip,
+          axis: Axis.vertical,
+          child: SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 6),
+              children: [
+                for (final direct in _suggestions.albums.take(2))
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ZoomCollectionTrigger(
+                      radius: FlowRadius.thumbnail,
+                      detailBuilder: (_) => CollectionDetailPage(
+                        initialTitle: direct.name,
+                        initialSubtitle: direct.subtitle,
+                        initialCoverUrl: direct.coverUrl,
+                        albumId: direct.id,
+                        platform: MusicPlatformId.ximalaya,
+                      ),
+                      cardBuilder: (context, open) => PressSurface(
+                        fill: colorScheme.primary.withValues(alpha: 0.12),
+                        shape: AppShape.full,
+                        onPressed: open,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ArtworkHero(
+                                child: ClipOval(
+                                  child: direct.resizedCover(256) != null
+                                      ? MusicArtwork.network(
+                                          direct.resizedCover(256)!,
+                                          width: 22,
+                                          height: 22,
+                                        )
+                                      : ColoredBox(
+                                          color: colorScheme.primary,
+                                          child: const SizedBox.square(
+                                            dimension: 22,
+                                          ),
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 180,
+                                ),
+                                child: Text(
+                                  '直达 · ${direct.name}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTextStyle.caption2
+                                      .of(context, emphasized: true)
+                                      .copyWith(color: colorScheme.primary),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                for (final word in suggestWords.take(8))
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: PressSurface(
+                      fill: SurfaceLevel.card.colorOf(colorScheme),
+                      shape: AppShape.full,
+                      onPressed: () =>
+                          _onSearchQueryChanged(word, immediately: true),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 4,
+                        ),
+                        child: Center(
+                          child: Text(
+                            word,
+                            style: AppTextStyle.caption2.of(
+                              context,
+                              emphasized: true,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
         Expanded(
           child: SpringSwap(
             resizes: false,
@@ -615,18 +932,22 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                 : PageStage(
                     key: ValueKey((platform, _displayedQuery)),
                     index: stageIndex,
-                    itemCount: isSpoken ? 2 : 3,
+                    itemCount: 3,
                     axis: Axis.horizontal,
+                    retainDuringTransition: (_, entering) => !entering,
                     pageBuilder: (context, idx, _) {
                       if (isSpoken) {
-                        return idx == 0
-                            ? buildPlaylistGrid()
-                            : buildTrackList();
+                        return switch (idx) {
+                          0 => buildPlaylistGrid(),
+                          1 => buildTrackList(),
+                          _ => buildAnchorList(),
+                        };
                       }
                       return switch (_SearchKind.values[idx]) {
                         _SearchKind.songs => buildTrackList(),
                         _SearchKind.playlists => buildPlaylistGrid(),
-                        _SearchKind.albums => ListView.builder(
+                        _SearchKind.albums || _SearchKind.anchors =>
+                          ListView.builder(
                           physics: const BouncingScrollPhysics(),
                           padding: EdgeInsets.fromLTRB(
                             hPad,

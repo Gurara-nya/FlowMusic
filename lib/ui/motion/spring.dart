@@ -17,31 +17,31 @@ class SpringSpec {
 }
 
 abstract final class Springs {
-  /// Cards and rows finding their new place.
-  static const layout = SpringSpec(186, .84);
+  /// Cards, pills and controls finding their new place with a crisp Q-settle.
+  static const layout = SpringSpec(242, .73);
 
-  /// Marks and badges that may bounce.
-  static const lively = SpringSpec(238, .71);
+  /// Marks, artwork breathing, droplet thumbs and badges that bounce livelily.
+  static const lively = SpringSpec(310, .63);
 
-  /// Sizes that carry other content along, which must not overshoot.
-  static const size = SpringSpec(235, .98);
+  /// Sizes that carry other content along, snappy without overshooting neighbors.
+  static const size = SpringSpec(260, .95);
 
   /// Opacity and color.
-  static const fade = SpringSpec(420, 1);
+  static const fade = SpringSpec(430, 1);
 
-  /// A page or a pane crossing the window.
-  static const page = SpringSpec(110, .85);
+  /// A page or a pane crossing the window with a cushioned elastic arrival.
+  static const page = SpringSpec(168, .76);
 
   /// A page keeps its weight long enough for the eye to follow its lens.
-  static const transition = SpringSpec(155, .92);
+  static const transition = SpringSpec(196, .88);
 
   /// One surface crosses the whole viewport. A soft overtravel is used
   /// only by the sleeve and the glass after the mask reaches an endpoint.
-  static const player = SpringSpec(49, .785);
-  static const landing = SpringSpec(625, 1);
+  static const player = SpringSpec(50, .77);
+  static const landing = SpringSpec(630, 1);
 
   /// A lost pointer restores the origin without bouncing past it.
-  static const cancel = SpringSpec(162, 1);
+  static const cancel = SpringSpec(172, 1);
   static const menuDurationScale = 1.30;
 }
 

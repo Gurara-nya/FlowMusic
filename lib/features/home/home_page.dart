@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
+import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
 import '../../ui/ui.dart';
+import '../../widgets/expandable_text_card.dart';
 import '../../widgets/track_menu.dart';
 import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/plate.dart';
@@ -57,6 +59,21 @@ final _charts = FutureProvider.family<List<PlaylistSummary>, MusicPlatformId>((
   return result.take(10).toList(growable: false);
 });
 
+final _xmRankCluster = FutureProvider.family<List<PlaylistSummary>, String>((
+  ref,
+  clusterCode,
+) async {
+  final provider = ref.watch(
+    musicProviderByIdProvider(MusicPlatformId.ximalaya),
+  );
+  if (provider is XimalayaClient) {
+    final list = await provider.fetchRankCluster(clusterCode, limit: 12);
+    if (list.isNotEmpty) return list;
+  }
+  final fallback = await provider.fetchToplists();
+  return fallback.take(12).toList(growable: false);
+});
+
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
 
@@ -66,6 +83,7 @@ class HomePage extends ConsumerStatefulWidget {
 
 class _HomePageState extends ConsumerState<HomePage> {
   final _scrollController = ScrollController();
+  String _selectedXmCluster = 'hotplay';
 
   @override
   void dispose() {
@@ -81,7 +99,10 @@ class _HomePageState extends ConsumerState<HomePage> {
       await Future.wait<Object>([
         ref.refresh(_songs(platform).future),
         ref.refresh(recommendedPlaylistsProvider(platform).future),
-        ref.refresh(_charts(platform).future),
+        if (platform == MusicPlatformId.ximalaya)
+          ref.refresh(_xmRankCluster(_selectedXmCluster).future)
+        else
+          ref.refresh(_charts(platform).future),
       ]);
     } catch (_) {
       // Each section reports its own retry action.
@@ -94,7 +115,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     final isSpoken = platform == MusicPlatformId.ximalaya;
     final songs = ref.watch(_songs(platform));
     final lists = ref.watch(recommendedPlaylistsProvider(platform));
-    final charts = ref.watch(_charts(platform));
+    final charts = isSpoken
+        ? ref.watch(_xmRankCluster(_selectedXmCluster))
+        : ref.watch(_charts(platform));
     final tracks = songs.value ?? const <Track>[];
     final toplists = charts.value ?? const <PlaylistSummary>[];
     final failed =
@@ -240,14 +263,57 @@ class _HomePageState extends ConsumerState<HomePage> {
                           ),
                         ],
 
-                        // 3. Official Charts Shelf
+                        // 3. Official Charts Shelf (with live Ximalaya multi-rank cluster pills!)
                         if (toplists.isNotEmpty || !charts.hasValue) ...[
                           SliverPadding(
                             padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 12),
                             sliver: SliverToBoxAdapter(
-                              child: _ShelfHeading(
-                                title: isSpoken ? '喜马拉雅排行榜' : '官方排行榜',
-                              ),
+                              child: isSpoken
+                                  ? Wrap(
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      alignment: WrapAlignment.spaceBetween,
+                                      spacing: 12,
+                                      runSpacing: 8,
+                                      children: [
+                                        const _ShelfHeading(
+                                          title: '喜马拉雅排行榜',
+                                        ),
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            for (final (code, label)
+                                                in XimalayaClient.rankClusters)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                  left: 6,
+                                                ),
+                                                child: SpringChoicePill(
+                                                  key: ValueKey(
+                                                    'xm-rank-$code',
+                                                  ),
+                                                  label: label,
+                                                  compact: true,
+                                                  autoCenter: false,
+                                                  selected:
+                                                      _selectedXmCluster ==
+                                                      code,
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 11,
+                                                        vertical: 5,
+                                                      ),
+                                                  onPressed: () => setState(
+                                                    () => _selectedXmCluster =
+                                                        code,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
+                                    )
+                                  : const _ShelfHeading(title: '官方排行榜'),
                             ),
                           ),
                           SliverToBoxAdapter(
@@ -255,7 +321,11 @@ class _HomePageState extends ConsumerState<HomePage> {
                               state: charts,
                               inset: hPad,
                               emptyText: isSpoken ? '暂无榜单' : '暂无歌单',
-                              retry: () => ref.invalidate(_charts(platform)),
+                              retry: () => isSpoken
+                                  ? ref.invalidate(
+                                      _xmRankCluster(_selectedXmCluster),
+                                    )
+                                  : ref.invalidate(_charts(platform)),
                             ),
                           ),
                         ],
@@ -532,12 +602,14 @@ class _FeaturedFlowingHeroCardState
                         ),
                       ),
                       const SizedBox(width: 12),
-                      _FeaturedRecords(
-                        key: const ValueKey('featured-records'),
-                        songs: widget.songs,
-                        side: side,
-                        spread: spread,
-                        sheen: _sheen,
+                      RepaintBoundary(
+                        child: _FeaturedRecords(
+                          key: const ValueKey('featured-records'),
+                          songs: widget.songs,
+                          side: side,
+                          spread: spread,
+                          sheen: _sheen,
+                        ),
                       ),
                     ],
                   ),
@@ -604,36 +676,38 @@ class _FeaturedRecords extends StatelessWidget {
                           ),
                         );
                       },
-                      child: DecoratedBox(
-                        decoration: ShapeDecoration(
-                          shape: AppShape.all(FlowRadius.row),
-                          shadows: const [
-                            BoxShadow(
-                              color: Color(0x37000000),
-                              offset: Offset(-2, 5),
-                              blurRadius: 13,
-                            ),
-                          ],
-                        ),
-                        child: ClipRSuperellipse(
-                          borderRadius: BorderRadius.circular(FlowRadius.row),
-                          child: MusicArtwork.network(
-                            songs.isEmpty
-                                ? null
-                                : songs[i].resizedCover(i == 0 ? 512 : 256),
-                            width: side,
-                            height: side,
-                            placeholder: ColoredBox(
-                              color: Color.lerp(
-                                theme.surfaceContainer,
-                                theme.primary,
-                                .14 + i * .06,
-                              )!,
-                              child: Center(
-                                child: GlyphIcon(
-                                  MusicGlyphs.musicNote,
-                                  size: 34,
-                                  color: theme.primary,
+                      child: RepaintBoundary(
+                        child: DecoratedBox(
+                          decoration: ShapeDecoration(
+                            shape: AppShape.all(FlowRadius.row),
+                            shadows: const [
+                              BoxShadow(
+                                color: Color(0x37000000),
+                                offset: Offset(-2, 5),
+                                blurRadius: 13,
+                              ),
+                            ],
+                          ),
+                          child: ClipRSuperellipse(
+                            borderRadius: BorderRadius.circular(FlowRadius.row),
+                            child: MusicArtwork.network(
+                              songs.isEmpty
+                                  ? null
+                                  : songs[i].resizedCover(i == 0 ? 512 : 256),
+                              width: side,
+                              height: side,
+                              placeholder: ColoredBox(
+                                color: Color.lerp(
+                                  theme.surfaceContainer,
+                                  theme.primary,
+                                  .14 + i * .06,
+                                )!,
+                                child: Center(
+                                  child: GlyphIcon(
+                                    MusicGlyphs.musicNote,
+                                    size: 34,
+                                    color: theme.primary,
+                                  ),
                                 ),
                               ),
                             ),

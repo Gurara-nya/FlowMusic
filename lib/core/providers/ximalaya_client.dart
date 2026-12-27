@@ -77,25 +77,62 @@ class XimalayaClient implements MusicProvider {
     '全部',
     '有声书',
     '播客',
+    '广播剧',
     '相声评书',
     '历史',
     '人文',
     '悬疑',
-    '儿童',
     '商业财经',
-    '科技',
+    'IT科技',
+    '个人成长',
+    '情感生活',
+    '儿童',
+    '影视',
+    '娱乐',
+    '二次元',
+    '外语',
+    '戏曲',
+    '健康养生',
+    '法律课堂',
   ];
 
   static const Map<String, int> _categoryIds = {
+    '头条': 1,
     '有声书': 3,
-    '相声评书': 12,
-    '历史': 9,
-    '人文': 39,
+    '娱乐': 4,
+    '外语': 5,
     '儿童': 6,
+    '健康养生': 7,
     '商业财经': 8,
+    '历史': 9,
     '情感': 10,
+    '情感生活': 10,
+    '相声评书': 12,
+    '个人成长': 13,
+    '广播剧': 15,
+    '戏曲': 16,
     '科技': 18,
+    'IT科技': 18,
+    '影视': 23,
+    '二次元': 24,
+    '人文': 39,
+    '粤语': 44,
+    '段子': 48,
+    '法律课堂': 50,
   };
+
+  static const List<(int, String)> categorySorts = [
+    (1, '综合'),
+    (2, '最新'),
+    (3, '最热'),
+  ];
+
+  static const List<(String, String)> rankClusters = [
+    ('hotplay', '热播榜'),
+    ('rise', '飙升榜'),
+    ('new', '新品榜'),
+    ('free', '免费榜'),
+  ];
 
   static const String _desktopUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -117,6 +154,7 @@ class XimalayaClient implements MusicProvider {
   String _customApiBaseUrl;
   final Map<String, String> _cookies = {};
   final Map<int, String> _introCache = {};
+  final Map<int, String> _episodeRichIntroCache = {};
 
   int? _serverOffsetMs;
   int _lastTimeSyncLocalMs = 0;
@@ -329,10 +367,16 @@ class XimalayaClient implements MusicProvider {
     return <String, dynamic>{'data': decoded};
   }
 
-  void _rememberIntro(int trackId, Object? rawIntro) {
+  void _rememberIntro(int trackId, Object? rawIntro, {bool rich = false}) {
     if (trackId <= 0 || rawIntro == null) return;
     final s = rawIntro.toString().trim();
     if (s.isEmpty) return;
+    if (rich) {
+      if (_episodeRichIntroCache.length > 192) {
+        _episodeRichIntroCache.remove(_episodeRichIntroCache.keys.first);
+      }
+      _episodeRichIntroCache[trackId] = s;
+    }
     if (_introCache.length > 256) {
       _introCache.remove(_introCache.keys.first);
     }
@@ -692,10 +736,32 @@ class XimalayaClient implements MusicProvider {
   @override
   Future<List<PlaylistSummary>> fetchToplists() async {
     try {
+      final results = await Future.wait([
+        fetchRankCluster('hotplay', limit: 12),
+        fetchRankCluster('rise', limit: 12),
+      ]);
+      final seen = <int>{};
+      final merged = <PlaylistSummary>[
+        for (final list in results)
+          for (final item in list)
+            if (seen.add(item.id)) item,
+      ];
+      if (merged.isNotEmpty) return merged;
+    } catch (_) {}
+
+    return fetchCategoryPlaylists(category: '有声书', limit: 16);
+  }
+
+  Future<List<PlaylistSummary>> fetchRankCluster(
+    String clusterCode, {
+    String categoryCode = 'all',
+    int limit = 24,
+  }) async {
+    try {
       final resp = await _http
           .get(
             Uri.parse(
-              'https://m.ximalaya.com/m-revision/page/rank/queryRank?clusterCode=rise&categoryCode=all',
+              'https://m.ximalaya.com/m-revision/page/rank/queryRank?clusterCode=$clusterCode&categoryCode=$categoryCode',
             ),
             headers: {
               'User-Agent': _desktopUserAgent,
@@ -715,10 +781,15 @@ class XimalayaClient implements MusicProvider {
           final anchor = row['anchorInfo'] as Map<String, dynamic>?;
           final id = _asInt(info['id'] ?? row['id']);
           if (id <= 0) continue;
+          final isPaid = info['isPaid'] == true;
+          final isVip =
+              _asInt(info['vipType']) > 0 ||
+              _asInt(info['vipFreeType']) > 0 ||
+              info['isVipFree'] == true;
           out.add(
             PlaylistSummary(
               id: id,
-              name: (info['title'] ?? '热门榜单专辑').toString(),
+              name: _stripHtml((info['title'] ?? '热门榜单专辑').toString()),
               coverUrl: normalizeXimalayaImage(
                 info['cover'] ?? info['albumCoverPath'],
               ),
@@ -728,19 +799,24 @@ class XimalayaClient implements MusicProvider {
               playCount: _asInt(stat?['playCount'] ?? info['playCount']),
               creatorName: anchor?['nickName']?.toString() ??
                   info['anchorName']?.toString(),
-              description:
-                  (info['salePoint'] ?? info['shortIntro'])?.toString(),
+              anchorUid: _asNullableInt(anchor?['id'] ?? info['anchorUid']),
+              description: _stripHtml(
+                (info['salePoint'] ?? info['shortIntro'] ?? '').toString(),
+              ),
+              isFinished: _parseFinished(info['isFinished']),
+              isPaid: isPaid,
+              isVip: isVip,
               isChart: true,
               isAlbum: true,
               platform: MusicPlatformId.ximalaya,
             ),
           );
+          if (out.length >= limit) break;
         }
-        if (out.isNotEmpty) return out;
+        return out;
       }
     } catch (_) {}
-
-    return fetchCategoryPlaylists(category: '有声书', limit: 16);
+    return const [];
   }
 
   @override
@@ -778,18 +854,39 @@ class XimalayaClient implements MusicProvider {
     String category = '全部',
     int limit = 24,
     int offset = 0,
+  }) => fetchSortedCategoryPlaylists(
+    category: category,
+    limit: limit,
+    offset: offset,
+    sort: 1,
+  );
+
+  @override
+  Future<List<PlaylistSummary>> fetchSortedCategoryPlaylists({
+    String category = '全部',
+    int limit = 24,
+    int offset = 0,
+    int sort = 1,
   }) async {
-    if (category == '全部') {
+    final normalizedSort = sort.clamp(1, 3);
+    if (category == '全部' && normalizedSort == 1 && offset == 0) {
       final rec = await fetchRecommendedPlaylists(limit: limit);
       if (rec.isNotEmpty) return rec;
     }
 
-    final catId = _categoryIds[category];
+    if (category == '全部' && normalizedSort != 1) {
+      final cluster = normalizedSort == 2 ? 'new' : 'hotplay';
+      final ranked = await fetchRankCluster(cluster, limit: limit);
+      if (ranked.isNotEmpty) return ranked;
+    }
+
     final page = (offset ~/ max(1, limit)) + 1;
+    final catId = category == '悬疑' ? 3 : _categoryIds[category];
+    final metaQuery = category == '悬疑' ? '&metadataValues=%E6%82%AC%E7%96%91' : '';
     if (catId != null) {
       try {
         final json = await _getWebJson(
-          'https://www.ximalaya.com/revision/category/v2/albums?pageNum=$page&pageSize=$limit&sort=1&categoryId=$catId',
+          'https://www.ximalaya.com/revision/category/v2/albums?pageNum=$page&pageSize=$limit&sort=$normalizedSort&categoryId=$catId$metaQuery',
         );
         final albums =
             (json['data'] as Map<String, dynamic>?)?['albums'] as List?;
@@ -806,14 +903,66 @@ class XimalayaClient implements MusicProvider {
 
     // Fallback via searchwsa for topics like 播客 / 悬疑 or when category endpoint is empty
     try {
+      final condition = switch (normalizedSort) {
+        2 => 'recent',
+        3 => 'play',
+        _ => 'relation',
+      };
       final bundle = await _searchWsa(
         category == '全部' ? '热门有声书' : category,
         rows: limit,
         page: page,
+        condition: condition,
       );
       if (bundle.playlists.isNotEmpty) return bundle.playlists;
     } catch (_) {}
     return const [];
+  }
+
+  @override
+  Future<SearchSuggestBundle> fetchSearchSuggestions(String keyword) async {
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) return const SearchSuggestBundle();
+    try {
+      final encoded = Uri.encodeQueryComponent(trimmed);
+      final json = await _getWebJson(
+        'https://search.ximalaya.com/suggest?kw=$encoded&paidFilter=false&scope=all',
+        signed: false,
+      );
+      final rawAlbums = json['albumResultList'] as List? ?? const [];
+      final rawQueries = json['queryResultList'] as List? ?? const [];
+
+      final albums = <PlaylistSummary>[];
+      for (final row in rawAlbums.whereType<Map<String, dynamic>>()) {
+        final id = _asInt(row['id']);
+        final name = _stripHtml((row['keyword'] ?? '').toString());
+        if (id <= 0 || name.isEmpty) continue;
+        albums.add(
+          PlaylistSummary(
+            id: id,
+            name: name,
+            coverUrl: normalizeXimalayaImage(row['imgPath']),
+            categoryTitle: _stripHtml((row['category'] ?? '').toString()),
+            updateFrequency: _stripHtml((row['category'] ?? '').toString()),
+            isAlbum: true,
+            platform: MusicPlatformId.ximalaya,
+          ),
+        );
+      }
+
+      final seenWords = <String>{};
+      final keywords = <String>[];
+      for (final row in rawQueries.whereType<Map<String, dynamic>>()) {
+        final w = _stripHtml((row['keyword'] ?? '').toString());
+        if (w.isNotEmpty && seenWords.add(w)) {
+          keywords.add(w);
+        }
+      }
+
+      return SearchSuggestBundle(albums: albums, keywords: keywords);
+    } catch (_) {
+      return const SearchSuggestBundle();
+    }
   }
 
   @override
@@ -828,7 +977,9 @@ class XimalayaClient implements MusicProvider {
 
     try {
       final wsa = await _searchWsa(trimmed, rows: limit, page: page);
-      if (wsa.playlists.isNotEmpty || wsa.tracks.isNotEmpty) {
+      if (wsa.playlists.isNotEmpty ||
+          wsa.tracks.isNotEmpty ||
+          wsa.anchors.isNotEmpty) {
         return wsa;
       }
     } catch (_) {}
@@ -843,6 +994,9 @@ class XimalayaClient implements MusicProvider {
         _getWebJson(
           'https://www.ximalaya.com/revision/search?core=track&kw=$encoded&page=$page&rows=$limit',
         ),
+        _getWebJson(
+          'https://www.ximalaya.com/revision/search?core=user&kw=$encoded&page=$page&rows=16',
+        ).catchError((_) => const <String, dynamic>{}),
       ]);
       final albumDocs =
           (((results[0]['data'] as Map?)?['result'] as Map?)?['response']
@@ -851,6 +1005,11 @@ class XimalayaClient implements MusicProvider {
           const [];
       final trackDocs =
           (((results[1]['data'] as Map?)?['result'] as Map?)?['response']
+                  as Map?)?['docs']
+              as List? ??
+          const [];
+      final userDocs =
+          (((results[2]['data'] as Map?)?['result'] as Map?)?['response']
                   as Map?)?['docs']
               as List? ??
           const [];
@@ -877,11 +1036,17 @@ class XimalayaClient implements MusicProvider {
           .map(_trackFromSearchDoc)
           .where((t) => t.id > 0)
           .toList();
+      final anchors = userDocs
+          .whereType<Map<String, dynamic>>()
+          .map(_anchorFromSearchDoc)
+          .where((u) => u.uid > 0)
+          .toList();
 
       return SearchResultBundle(
         tracks: tracks,
         playlists: playlists,
         albums: albums,
+        anchors: anchors,
       );
     } catch (_) {
       if (hasCustomApi) {
@@ -912,10 +1077,11 @@ class XimalayaClient implements MusicProvider {
     String keyword, {
     int rows = 30,
     int page = 1,
+    String condition = 'relation',
   }) async {
     final uri = Uri.https('searchwsa.ximalaya.com', '/front/v1', {
       'appid': '0',
-      'condition': 'relation',
+      'condition': condition,
       'core': 'all',
       'device': 'iPhone',
       'kw': keyword,
@@ -935,6 +1101,8 @@ class XimalayaClient implements MusicProvider {
         (json['album'] as Map<String, dynamic>?)?['docs'] as List? ?? const [];
     final trackDocs =
         (json['track'] as Map<String, dynamic>?)?['docs'] as List? ?? const [];
+    final userDocs =
+        (json['user'] as Map<String, dynamic>?)?['docs'] as List? ?? const [];
 
     final playlists = albumDocs
         .whereType<Map<String, dynamic>>()
@@ -958,11 +1126,17 @@ class XimalayaClient implements MusicProvider {
         .map(_trackFromSearchDoc)
         .where((t) => t.id > 0)
         .toList();
+    final anchors = userDocs
+        .whereType<Map<String, dynamic>>()
+        .map(_anchorFromSearchDoc)
+        .where((u) => u.uid > 0)
+        .toList();
 
     return SearchResultBundle(
       tracks: tracks,
       playlists: playlists,
       albums: albums,
+      anchors: anchors,
     );
   }
 
@@ -1001,18 +1175,71 @@ class XimalayaClient implements MusicProvider {
     final anchorInfo = data['anchorInfo'] as Map<String, dynamic>? ?? const {};
     final tracksInfo = data['tracksInfo'] as Map<String, dynamic>? ?? const {};
 
-    final title = (mainInfo['albumTitle'] ?? '喜马拉雅专辑').toString();
+    final title = _stripHtml(
+      (mainInfo['albumTitle'] ?? '喜马拉雅专辑').toString(),
+    );
     final cover = normalizeXimalayaImage(mainInfo['cover']);
-    final anchorName = (anchorInfo['anchorName'] ?? '喜马拉雅主播').toString();
+    final anchorName = _stripHtml(
+      (anchorInfo['anchorName'] ?? '喜马拉雅主播').toString(),
+    );
     final anchorId = _asInt(anchorInfo['anchorId']);
-    final rawDesc =
-        (mainInfo['shortIntro'] ?? mainInfo['richIntro'] ?? '').toString();
-    final cleanDesc = _stripHtml(rawDesc);
+    final rawRichDesc =
+        (mainInfo['detailRichIntro'] ??
+                mainInfo['richIntro'] ??
+                mainInfo['shortIntro'] ??
+                '')
+            .toString();
+    final cleanDesc = _cleanRichText(rawRichDesc);
+    final rawOutline = _cleanRichText((mainInfo['outline'] ?? '').toString());
+    final sellingPoint = _stripHtml(
+      (mainInfo['sellingPoint'] ??
+              mainInfo['customTitle'] ??
+              mainInfo['recommendReason'] ??
+              mainInfo['bigshotRecommend'] ??
+              '')
+          .toString(),
+    );
+    final produceTeam = _stripHtml((mainInfo['produceTeam'] ?? '').toString());
+    final updateDate = (mainInfo['updateDate'] ?? '').toString().trim();
+    final playCount = _asInt(mainInfo['playCount']);
+    final subscribeCount = _asInt(mainInfo['subscribeCount']);
+    final isFinished = _parseFinished(mainInfo['isFinished']);
     final isSubscribed = mainInfo['isSubscribe'] == true;
     final albumIsVip =
         _asInt(mainInfo['vipType']) > 0 ||
         _asInt(mainInfo['ximiVipFreeType']) > 0;
     final albumIsPaid = mainInfo['isPaid'] == true;
+
+    final tags = _extractAlbumTags(mainInfo);
+    final anchor = anchorId > 0
+        ? AnchorSummary(
+            uid: anchorId,
+            nickname: anchorName,
+            avatarUrl: normalizeXimalayaImage(anchorInfo['anchorCover']),
+            description: _cleanRichText(
+              (anchorInfo['personalIntroduction'] ?? '').toString(),
+            ),
+            followersCount: _asInt(anchorInfo['anchorFansCount']),
+            tracksCount: _asInt(anchorInfo['anchorTracksCount']),
+            albumsCount: _asInt(anchorInfo['anchorAlbumsCount']),
+            anchorGrade: _asInt(anchorInfo['anchorGrade']),
+            isVerified:
+                _asInt(anchorInfo['logoType']) > 0 ||
+                _asInt(anchorInfo['anchorGrade']) >= 10,
+          )
+        : null;
+    final relatedAlbums = <PlaylistSummary>[
+      if (anchorInfo['anchorAlbumList'] is List)
+        for (final row
+            in (anchorInfo['anchorAlbumList'] as List)
+                .whereType<Map<String, dynamic>>())
+          if (_asInt(row['albumId'] ?? row['id']) > 0 &&
+              _asInt(row['albumId'] ?? row['id']) != albumId)
+            _summaryFromExploreRow({
+              ...row,
+              'anchorName': row['anchorName'] ?? anchorName,
+            }),
+    ];
 
     int totalCount = _asInt(tracksInfo['trackTotalCount']);
     int? lastPlayTrackId = _asNullableInt(tracksInfo['lastPlayTrackId']);
@@ -1062,6 +1289,8 @@ class XimalayaClient implements MusicProvider {
     final subParts = <String>[
       if (anchorName.isNotEmpty) anchorName,
       if (effectiveTotal > 0) '共 $effectiveTotal 集',
+      if (playCount >= 1000) '${formatCompactCount(playCount)}播放',
+      if (isFinished != null) isFinished ? '已完结' : '连载中',
     ];
 
     return CollectionDetailData(
@@ -1070,6 +1299,18 @@ class XimalayaClient implements MusicProvider {
       subtitle: subParts.isEmpty ? '喜马拉雅专辑' : subParts.join(' · '),
       coverUrl: cover ?? tracks.firstOrNull?.coverUrl,
       description: cleanDesc,
+      outline: rawOutline.isNotEmpty && rawOutline != cleanDesc
+          ? rawOutline
+          : null,
+      sellingPoint: sellingPoint.isNotEmpty ? sellingPoint : null,
+      produceTeam: produceTeam.isNotEmpty ? produceTeam : null,
+      updateDate: updateDate.isNotEmpty ? updateDate : null,
+      isFinished: isFinished,
+      playCount: playCount,
+      subscribeCount: subscribeCount,
+      tags: tags,
+      anchor: anchor,
+      relatedAlbums: relatedAlbums,
       tracks: tracks,
       isAlbum: true,
       platform: MusicPlatformId.ximalaya,
@@ -1080,6 +1321,135 @@ class XimalayaClient implements MusicProvider {
       isSubscribed: hasLoginCookie ? isSubscribed : null,
       lastPlayTrackId: lastPlayTrackId,
     );
+  }
+
+  @override
+  Future<AnchorDetailData?> fetchAnchorDetail(int anchorUid) async {
+    if (anchorUid <= 0) return null;
+    final referer = 'https://www.ximalaya.com/zhubo/$anchorUid';
+    final responses = await Future.wait([
+      _getWebJson(
+        'https://www.ximalaya.com/revision/user/basic?uid=$anchorUid',
+        referer: referer,
+      ).catchError((_) => const <String, dynamic>{}),
+      _getWebJson(
+        'https://www.ximalaya.com/revision/user/pub?page=1&pageSize=30&keyWord=&uid=$anchorUid&orderType=2',
+        referer: referer,
+      ).catchError((_) => const <String, dynamic>{}),
+      _getWebJson(
+        'https://www.ximalaya.com/revision/user/track?page=1&pageSize=30&keyWord=&uid=$anchorUid&isAsc=false',
+        referer: referer,
+      ).catchError((_) => const <String, dynamic>{}),
+    ]);
+
+    final basicData =
+        responses[0]['data'] as Map<String, dynamic>? ?? const {};
+    final pubData = responses[1]['data'] as Map<String, dynamic>? ?? const {};
+    final trackData = responses[2]['data'] as Map<String, dynamic>? ?? const {};
+
+    final rawAlbums = pubData['albumList'] as List? ?? const [];
+    final rawTracks = trackData['trackList'] as List? ?? const [];
+
+    final nick = _stripHtml(
+      (basicData['nickName'] ??
+              basicData['nickname'] ??
+              (rawAlbums.firstOrNull as Map?)?['anchorNickName'] ??
+              (rawTracks.firstOrNull as Map?)?['nickname'] ??
+              '喜马拉雅主播')
+          .toString(),
+    );
+
+    final sig = _cleanRichText(
+      (basicData['personalSignature'] ?? '').toString(),
+    );
+    final desc = _cleanRichText(
+      (basicData['personalDescription'] ?? '').toString(),
+    );
+    final fullBio = [
+      if (sig.isNotEmpty) sig,
+      if (desc.isNotEmpty && desc != sig) desc,
+    ].join('\n');
+
+    final profile = AnchorSummary(
+      uid: anchorUid,
+      nickname: nick,
+      avatarUrl: normalizeXimalayaImage(basicData['cover']),
+      description: fullBio.isNotEmpty ? fullBio : null,
+      followersCount: _asInt(basicData['fansCount']),
+      tracksCount: max(
+        _asInt(basicData['tracksCount']),
+        _asInt(trackData['totalCount']),
+      ),
+      albumsCount: max(
+        _asInt(basicData['albumsCount']),
+        _asInt(pubData['totalCount']),
+      ),
+      anchorGrade: _asInt(basicData['anchorGrade']),
+      isVerified:
+          _asInt(basicData['logoType']) > 0 ||
+          _asInt(basicData['anchorGrade']) >= 10,
+    );
+
+    final albums = <PlaylistSummary>[];
+    for (final row in rawAlbums.whereType<Map<String, dynamic>>()) {
+      final id = _asInt(row['id'] ?? row['albumId']);
+      if (id <= 0) continue;
+      albums.add(
+        PlaylistSummary(
+          id: id,
+          name: _stripHtml((row['title'] ?? '有声专辑').toString()),
+          coverUrl: normalizeXimalayaImage(row['coverPath'] ?? row['cover']),
+          trackCount: _asInt(row['trackCount']),
+          playCount: _asInt(row['playCount']),
+          creatorName: _stripHtml(
+            (row['anchorNickName'] ?? nick).toString(),
+          ),
+          anchorUid: anchorUid,
+          description: _stripHtml(
+            (row['subTitle'] ?? row['description'] ?? '').toString(),
+          ),
+          isFinished: _parseFinished(row['isFinished']),
+          isPaid: row['isPaid'] == true,
+          isVip: _asInt(row['vipType']) > 0,
+          isAlbum: true,
+          platform: MusicPlatformId.ximalaya,
+        ),
+      );
+    }
+
+    final tracks = <Track>[];
+    for (final row in rawTracks.whereType<Map<String, dynamic>>()) {
+      final id = _asInt(row['trackId'] ?? row['id']);
+      if (id <= 0) continue;
+      final durSec = _asInt(
+        row['length'] ?? row['duration'],
+        fallback: _parseClockSeconds(row['durationAsString']?.toString()),
+      );
+      final breakSec = _asNullableInt(row['breakSecond']);
+      tracks.add(
+        Track(
+          id: id,
+          name: _stripHtml((row['title'] ?? '有声节目').toString()),
+          artists: [ArtistRef(id: anchorUid, name: nick)],
+          album: AlbumRef(
+            id: _asInt(row['albumId']),
+            name: _stripHtml((row['albumTitle'] ?? nick).toString()),
+            coverUrl: normalizeXimalayaImage(row['coverPath']),
+            artistName: nick,
+            platform: MusicPlatformId.ximalaya,
+          ),
+          durationMs: durSec * 1000,
+          platform: MusicPlatformId.ximalaya,
+          isPaid: row['isPaid'] == true,
+          isFree: row['isPaid'] != true,
+          playCount: _asInt(row['playCount']),
+          publishedAt: row['createTimeAsString']?.toString(),
+          breakSecond: (breakSec != null && breakSec > 0) ? breakSec : null,
+        ),
+      );
+    }
+
+    return AnchorDetailData(profile: profile, albums: albums, tracks: tracks);
   }
 
   // ---------------------------------------------------------------------------
@@ -1093,77 +1463,114 @@ class XimalayaClient implements MusicProvider {
   }) async {
     final ts = await _serverTimeMs();
     final qualityParam = preferredQuality == AudioQualityLevel.standard ? 1 : 2;
-    Map<String, dynamic> json;
+    Map<String, dynamic>? json;
     try {
       json = await _getWebJson(
         'https://www.ximalaya.com/mobile-playpage/track/v3/baseInfo/$ts?device=web&trackId=${track.id}&trackQualityLevel=$qualityParam',
         referer: 'https://www.ximalaya.com/sound/${track.id}',
       );
     } catch (_) {
-      if (!hasCustomApi) rethrow;
-      json = await _getCustomApi('/track/url', {
-        'id': '${track.id}',
-        'quality': preferredQuality.level,
-      });
+      if (hasCustomApi) {
+        try {
+          json = await _getCustomApi('/track/url', {
+            'id': '${track.id}',
+            'quality': preferredQuality.level,
+          });
+        } catch (_) {}
+      }
     }
 
-    final trackInfo = json['trackInfo'] as Map<String, dynamic>? ?? json;
+    final trackInfo = json?['trackInfo'] as Map<String, dynamic>? ?? json ?? const {};
     _rememberIntro(track.id, trackInfo['intro'] ?? trackInfo['richIntro']);
 
-    final isPaid = trackInfo['isPaid'] == true;
-    final isFree = trackInfo['isFree'] == true;
-    final isAuthorized = trackInfo['isAuthorized'] == true;
-    final isVipFree = trackInfo['isVipFree'] == true;
-    final durationSec = _asInt(
+    bool isPaid = trackInfo['isPaid'] == true || track.isPaid;
+    bool isFree = trackInfo.containsKey('isFree')
+        ? trackInfo['isFree'] == true
+        : track.isFree;
+    bool isAuthorized = trackInfo['isAuthorized'] == true;
+    bool isVipFree =
+        trackInfo['isVipFree'] == true ||
+        _asInt(trackInfo['vipFirstStatus']) > 0 ||
+        track.isVipFree;
+    int durationSec = _asInt(
       trackInfo['duration'],
       fallback: track.durationMs ~/ 1000,
     );
-    final sampleSec = _asInt(trackInfo['sampleDuration']);
+    int sampleSec = _asInt(trackInfo['sampleDuration']);
 
-    final rawUrls = trackInfo['playUrlList'] as List? ?? const [];
     final candidates = <_DecodedXmStream>[];
-    for (final item in rawUrls.whereType<Map<String, dynamic>>()) {
-      final type = (item['type'] ?? '').toString().toUpperCase();
-      final rawUrl = item['url']?.toString();
-      final decrypted = (rawUrl != null && rawUrl.startsWith('https://'))
-          ? rawUrl
-          : XimalayaCrypto.decryptPlayUrl(rawUrl);
-      if (decrypted == null || decrypted.isEmpty) continue;
-      candidates.add(
-        _DecodedXmStream.fromType(
-          url: decrypted,
-          type: type,
-          sizeBytes: _asInt(item['fileSize']),
-          explicitBitrate: _asInt(item['bitrate']),
-        ),
-      );
+    _collectEncryptedPlayUrls(trackInfo['playUrlList'], candidates);
+    _collectInlineMpayUrl(trackInfo, candidates);
+
+    // Stage 2: Dedicated mpay endpoint (unlocks logged-in VIP / purchased episodes
+    // and episodes whose streams are served exclusively via seed+RC4 mpay tokens)
+    if (candidates.isEmpty) {
+      try {
+        final mpayJson = await _getWebJson(
+          'https://mpay.ximalaya.com/mobile/track/pay/${track.id}/ts-$ts?device=pc&isBackend=true&_=$ts',
+          referer: 'https://www.ximalaya.com/sound/${track.id}',
+        );
+        if (mpayJson['isAuthorized'] == true) isAuthorized = true;
+        final mpaySample = _asInt(mpayJson['sampleDuration']);
+        if (mpaySample > 0) sampleSec = mpaySample;
+        final mpayDur = _asInt(mpayJson['duration']);
+        if (mpayDur > 0) durationSec = mpayDur;
+        _collectInlineMpayUrl(mpayJson, candidates);
+        _collectEncryptedPlayUrls(mpayJson['playUrlList'], candidates);
+      } catch (_) {}
     }
 
-    // Fallback check for mpay `seed` + `fileId` + `ep` payloads
-    if (candidates.isEmpty &&
-        trackInfo['fileId'] != null &&
-        trackInfo['seed'] != null &&
-        trackInfo['ep'] != null) {
-      final mpayUrl = XimalayaCrypto.buildMpayStreamUrl(
-        domain: (trackInfo['domain'] ?? 'https://audiopay.cos.tx.xmcdn.com')
-            .toString(),
-        fileId: trackInfo['fileId'].toString(),
-        seed: _asInt(trackInfo['seed']),
-        ep: trackInfo['ep'].toString(),
-        apiVersion: (trackInfo['apiVersion'] ?? '1.0.0').toString(),
-      );
-      if (mpayUrl != null) {
-        candidates.add(
-          _DecodedXmStream(
-            url: mpayUrl,
-            quality: AudioQualityLevel.higher,
-            bitrate: 64000,
-            format: 'm4a',
-            sizeBytes: _asInt(trackInfo['totalLength']),
-            badge: '较高 64k',
-          ),
-        );
-      }
+    // Stage 3: Mobile CA playpage fallback (sanitizes ESI tags & extracts direct CDN URLs)
+    if (candidates.isEmpty && (!isPaid || isFree || isAuthorized)) {
+      try {
+        final caResp = await _http
+            .get(
+              Uri.parse(
+                'https://mobile.ximalaya.com/mobile/v1/track/ca/playpage/${track.id}?device=iPhone',
+              ),
+              headers: {'User-Agent': _mobileAppUserAgent},
+            )
+            .timeout(const Duration(seconds: 8));
+        if (caResp.statusCode == 200) {
+          final sanitized = utf8
+              .decode(caResp.bodyBytes, allowMalformed: true)
+              .replaceAll(RegExp(r'<esi:include[^>]*/>'), 'null');
+          final caJson = _parseJson(utf8.encode(sanitized));
+          final caTrack =
+              caJson['trackInfo'] as Map<String, dynamic>? ?? const {};
+          _rememberIntro(
+            track.id,
+            caTrack['shortRichIntro'] ?? caTrack['intro'],
+          );
+          _collectCaDirectUrls(caTrack, candidates);
+        }
+      } catch (_) {}
+    }
+
+    // Stage 4: Custom fallback API if configured
+    if (candidates.isEmpty && hasCustomApi) {
+      try {
+        final custom = await _getCustomApi('/track/url', {
+          'id': '${track.id}',
+          'quality': preferredQuality.level,
+        });
+        final direct = (custom['url'] ?? (custom['data'] as Map?)?['url'])
+            ?.toString();
+        if (direct != null && direct.startsWith('http')) {
+          candidates.add(
+            _DecodedXmStream(
+              url: direct.startsWith('http://')
+                  ? 'https://${direct.substring(7)}'
+                  : direct,
+              quality: preferredQuality,
+              bitrate: 128000,
+              format: direct.contains('.mp3') ? 'mp3' : 'm4a',
+              sizeBytes: 0,
+              badge: '直连音源',
+            ),
+          );
+        }
+      } catch (_) {}
     }
 
     if (candidates.isEmpty) {
@@ -1193,6 +1600,9 @@ class XimalayaClient implements MusicProvider {
                 durationSec > 0 &&
                 urlDuration + 5 < durationSec));
 
+    final headSkip = _asInt(trackInfo['headSkip']);
+    final tailSkip = _asInt(trackInfo['tailSkip']);
+
     return SongStreamInfo(
       url: chosen.url,
       quality: chosen.quality,
@@ -1201,6 +1611,140 @@ class XimalayaClient implements MusicProvider {
       sizeBytes: chosen.sizeBytes,
       isTrial: isTrial,
       customBadge: isTrial ? '${chosen.badge} · 试听' : chosen.badge,
+      headSkipSec: headSkip > 0 ? headSkip : null,
+      tailSkipSec: tailSkip > 0 ? tailSkip : null,
+    );
+  }
+
+  static void _collectEncryptedPlayUrls(
+    Object? rawList,
+    List<_DecodedXmStream> out,
+  ) {
+    if (rawList is! List) return;
+    for (final item in rawList.whereType<Map<String, dynamic>>()) {
+      final type = (item['type'] ?? '').toString().toUpperCase();
+      final rawUrl = item['url']?.toString();
+      final decrypted = (rawUrl != null && rawUrl.startsWith('https://'))
+          ? rawUrl
+          : XimalayaCrypto.decryptPlayUrl(rawUrl);
+      if (decrypted == null || decrypted.isEmpty) continue;
+      out.add(
+        _DecodedXmStream.fromType(
+          url: decrypted,
+          type: type,
+          sizeBytes: _asInt(item['fileSize']),
+          explicitBitrate: _asInt(item['bitrate']),
+        ),
+      );
+    }
+  }
+
+  static void _collectInlineMpayUrl(
+    Map<String, dynamic> payload,
+    List<_DecodedXmStream> out,
+  ) {
+    if (payload['fileId'] == null ||
+        payload['seed'] == null ||
+        payload['ep'] == null) {
+      return;
+    }
+    final mpayUrl = XimalayaCrypto.buildMpayStreamUrl(
+      domain: (payload['domain'] ?? 'https://audiopay.cos.tx.xmcdn.com')
+          .toString(),
+      fileId: payload['fileId'].toString(),
+      seed: _asInt(payload['seed']),
+      ep: payload['ep'].toString(),
+      apiVersion: (payload['apiVersion'] ?? '1.0.0').toString(),
+    );
+    if (mpayUrl == null || mpayUrl.isEmpty) return;
+    final dur = max(1, _asInt(payload['duration']));
+    final bytes = _asInt(payload['totalLength']);
+    final estKbps = bytes > 0 ? ((bytes * 8) ~/ (dur * 1000)) : 64;
+    final high = estKbps >= 96;
+    out.add(
+      _DecodedXmStream(
+        url: mpayUrl,
+        quality: high ? AudioQualityLevel.exhigh : AudioQualityLevel.higher,
+        bitrate: high ? 128000 : 64000,
+        format: mpayUrl.contains('.mp3') ? 'mp3' : 'm4a',
+        sizeBytes: bytes,
+        badge: high ? '高清 128k' : '较高 64k',
+      ),
+    );
+  }
+
+  static void _collectCaDirectUrls(
+    Map<String, dynamic> caTrack,
+    List<_DecodedXmStream> out,
+  ) {
+    void addIfValid(
+      Object? raw, {
+      required AudioQualityLevel quality,
+      required int bitrate,
+      required String format,
+      required String badge,
+      int sizeBytes = 0,
+    }) {
+      if (raw == null) return;
+      var u = raw.toString().trim();
+      if (u.isEmpty) return;
+      if (u.startsWith('http://')) {
+        u = 'https://${u.substring(7)}';
+      } else if (u.startsWith('//')) {
+        u = 'https:$u';
+      }
+      if (!u.startsWith('https://')) return;
+      out.add(
+        _DecodedXmStream(
+          url: u,
+          quality: quality,
+          bitrate: bitrate,
+          format: format,
+          sizeBytes: sizeBytes,
+          badge: badge,
+        ),
+      );
+    }
+
+    addIfValid(
+      caTrack['playPathHq'],
+      quality: AudioQualityLevel.exhigh,
+      bitrate: 128000,
+      format: 'm4a',
+      badge: '高清 128k',
+      sizeBytes: _asInt(caTrack['playHqSize']),
+    );
+    addIfValid(
+      caTrack['playPathAacv164'],
+      quality: AudioQualityLevel.higher,
+      bitrate: 64000,
+      format: 'm4a',
+      badge: '较高 64k',
+      sizeBytes: _asInt(caTrack['playPathAacv164Size']),
+    );
+    addIfValid(
+      caTrack['playUrl64'],
+      quality: AudioQualityLevel.higher,
+      bitrate: 64000,
+      format: 'mp3',
+      badge: '较高 64k',
+      sizeBytes: _asInt(caTrack['playUrl64Size']),
+    );
+    addIfValid(
+      caTrack['playUrl32'],
+      quality: AudioQualityLevel.standard,
+      bitrate: 32000,
+      format: 'mp3',
+      badge: '标准 32k',
+      sizeBytes: _asInt(caTrack['playUrl32Size']),
+    );
+    addIfValid(
+      caTrack['playPathAacv224'],
+      quality: AudioQualityLevel.standard,
+      bitrate: 24000,
+      format: 'm4a',
+      badge: '标准 32k',
+      sizeBytes: _asInt(caTrack['playPathAacv224Size']),
     );
   }
 
@@ -1226,6 +1770,37 @@ class XimalayaClient implements MusicProvider {
     Track track, {
     bool preferAmllTtml = true,
   }) async {
+    final richCached = _episodeRichIntroCache[track.id];
+    if (richCached != null && richCached.trim().isNotEmpty) {
+      return LyricsParser.parsePlainIntro(richCached);
+    }
+
+    // Primary: fetch full episode show notes (`richIntro`) + manuscript (`draft`)
+    // from `/revision/track/simple` so podcast outlines, guest notes and timestamps
+    // are never shadowed by the parent album summary.
+    try {
+      final simpleJson = await _getWebJson(
+        'https://www.ximalaya.com/revision/track/simple?trackId=${track.id}',
+        referer: 'https://www.ximalaya.com/sound/${track.id}',
+      );
+      final data = simpleJson['data'] as Map<String, dynamic>?;
+      final info = data?['trackInfo'] as Map<String, dynamic>?;
+      if (info != null) {
+        final richIntro =
+            (info['richIntro'] ?? info['shortIntro'] ?? '').toString().trim();
+        final draft = (info['draft'] ?? '').toString().trim();
+        final combined = [
+          if (richIntro.isNotEmpty) richIntro,
+          if (draft.isNotEmpty && draft != richIntro) '<p>── 节目文稿 ──</p>\n$draft',
+        ].join('\n');
+        if (combined.isNotEmpty) {
+          _rememberIntro(track.id, combined, rich: true);
+          final parsed = LyricsParser.parsePlainIntro(combined);
+          if (!parsed.isEmpty) return parsed;
+        }
+      }
+    } catch (_) {}
+
     final cached = _introCache[track.id] ?? track.intro;
     if (cached != null && cached.trim().isNotEmpty) {
       return LyricsParser.parsePlainIntro(cached);
@@ -1244,7 +1819,7 @@ class XimalayaClient implements MusicProvider {
       if (!parsed.isEmpty) return parsed;
     } catch (_) {}
 
-    return LyricsParser.parsePlainIntro(track.intro);
+    return LyricsParser.parsePlainIntro(track.intro ?? track.albumIntro);
   }
 
   @override
@@ -1315,9 +1890,15 @@ class XimalayaClient implements MusicProvider {
       ),
       trackCount: _asInt(row['albumTrackCount'] ?? row['tracks'] ?? row['trackCount']),
       playCount: _asInt(row['albumPlayCount'] ?? row['playCount'] ?? row['play']),
-      creatorName: (row['albumUserNickName'] ?? row['nickname'] ?? row['anchorName'])
-          ?.toString(),
-      description: _stripHtml((row['intro'] ?? '').toString()),
+      creatorName: _stripHtml(
+        (row['albumUserNickName'] ?? row['nickname'] ?? row['anchorName'] ?? '')
+            .toString(),
+      ),
+      anchorUid: _asNullableInt(row['anchorUid'] ?? row['uid']),
+      description: _stripHtml(
+        (row['intro'] ?? row['customTitle'] ?? '').toString(),
+      ),
+      isFinished: _parseFinished(row['isFinished']),
       isAlbum: true,
       isPaid: isPaid,
       isVip: isVip,
@@ -1334,10 +1915,13 @@ class XimalayaClient implements MusicProvider {
         row['coverPath'] ?? row['cover'] ?? row['albumCoverPath'],
       ),
       trackCount: _asInt(row['trackCount'] ?? row['tracks']),
+      playCount: _asInt(row['playCount'] ?? row['play']),
       creatorName:
           (anchor?['anchorNickName'] ?? row['nickname'] ?? row['anchorName'])
               ?.toString(),
+      anchorUid: _asNullableInt(anchor?['anchorUid'] ?? row['anchorUid']),
       description: _stripHtml((row['description'] ?? row['intro'] ?? '').toString()),
+      isFinished: _parseFinished(row['isFinished']),
       isAlbum: true,
       isPaid: row['isPaid'] == true,
       isVip: _asInt(row['vipType']) > 0,
@@ -1346,6 +1930,7 @@ class XimalayaClient implements MusicProvider {
   }
 
   PlaylistSummary _summaryFromSearchAlbumDoc(Map<String, dynamic> doc) {
+    final rawScore = _asDouble(doc['score']);
     return PlaylistSummary(
       id: _asInt(doc['id'] ?? doc['albumId']),
       name: _stripHtml((doc['title'] ?? doc['albumTitle'] ?? '未知专辑').toString()),
@@ -1354,14 +1939,54 @@ class XimalayaClient implements MusicProvider {
       ),
       trackCount: _asInt(doc['tracks'] ?? doc['trackCount']),
       playCount: _asInt(doc['play'] ?? doc['playCount']),
-      creatorName: (doc['nickname'] ?? doc['anchorName'])?.toString(),
+      creatorName: _stripHtml(
+        (doc['nickname'] ?? doc['anchorName'] ?? '').toString(),
+      ),
+      anchorUid: _asNullableInt(doc['uid'] ?? doc['anchorUid']),
+      categoryTitle: _stripHtml((doc['category_title'] ?? '').toString()),
+      isFinished: _parseFinished(doc['is_finished'] ?? doc['serialState']),
+      score: rawScore > 0 ? rawScore : null,
       description: _stripHtml(
-        (doc['intro'] ?? doc['custom_title'] ?? '').toString(),
+        (doc['recommend_reason'] ?? doc['custom_title'] ?? doc['intro'] ?? '')
+            .toString(),
       ),
       isAlbum: true,
       isPaid: doc['is_paid'] == true || doc['isPaid'] == true,
-      isVip: doc['isVipFree'] == true || _asInt(doc['vipFreeType']) > 0,
+      isVip:
+          doc['isVipFree'] == true ||
+          doc['is_vip'] == true ||
+          _asInt(doc['vipFreeType']) > 0,
       platform: MusicPlatformId.ximalaya,
+    );
+  }
+
+  AnchorSummary _anchorFromSearchDoc(Map<String, dynamic> doc) {
+    final uid = _asInt(doc['uid'] ?? doc['id']);
+    final desc = _stripHtml(
+      (doc['personDescribe'] ??
+              doc['pTtitle'] ??
+              doc['personalSignature'] ??
+              doc['intro'] ??
+              '')
+          .toString(),
+    );
+    return AnchorSummary(
+      uid: uid,
+      nickname: _stripHtml(
+        (doc['nickname'] ?? doc['nickName'] ?? '喜马拉雅主播').toString(),
+      ),
+      avatarUrl: normalizeXimalayaImage(
+        doc['smallPic'] ?? doc['logoPic'] ?? doc['avatar'] ?? doc['cover'],
+      ),
+      description: desc.isNotEmpty ? desc : null,
+      followersCount: _asInt(doc['followers_counts'] ?? doc['fansCount']),
+      tracksCount: _asInt(doc['tracks_counts'] ?? doc['tracksCount']),
+      albumsCount: _asInt(doc['albums_counts'] ?? doc['albumsCount']),
+      anchorGrade: _asInt(doc['anchorGrade']),
+      isVerified:
+          doc['isVerified'] == true ||
+          _asInt(doc['verifyType']) > 0 ||
+          _asInt(doc['vLogoType']) > 0,
     );
   }
 
@@ -1372,7 +1997,9 @@ class XimalayaClient implements MusicProvider {
     final albumTitle = _stripHtml(
       (doc['album_title'] ?? doc['albumTitle'] ?? '喜马拉雅').toString(),
     );
-    final nick = (doc['nickname'] ?? doc['anchorName'] ?? '喜马拉雅主播').toString();
+    final nick = _stripHtml(
+      (doc['nickname'] ?? doc['anchorName'] ?? '喜马拉雅主播').toString(),
+    );
     final cover = normalizeXimalayaImage(
       doc['cover_path'] ??
           doc['album_cover_path'] ??
@@ -1380,6 +2007,13 @@ class XimalayaClient implements MusicProvider {
           doc['coverSmall'],
     );
     final isPaid = doc['is_paid'] == true || doc['isPaid'] == true;
+    final createdMs = _asInt(doc['created_at']);
+    String? publishedAt;
+    if (createdMs > 0) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(createdMs);
+      publishedAt =
+          '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+    }
     return Track(
       id: id,
       name: _stripHtml((doc['title'] ?? '未知声音').toString()),
@@ -1395,6 +2029,11 @@ class XimalayaClient implements MusicProvider {
       platform: MusicPlatformId.ximalaya,
       isPaid: isPaid,
       isFree: !isPaid || doc['is_free'] == true,
+      playCount: _asInt(doc['count_play'] ?? doc['playCount']),
+      likeCount: _asInt(doc['count_like']),
+      commentCount: _asInt(doc['count_comment']),
+      categoryTitle: _stripHtml((doc['category_title'] ?? '').toString()),
+      publishedAt: publishedAt,
     );
   }
 
@@ -1471,7 +2110,11 @@ class XimalayaClient implements MusicProvider {
       isPaid: isPaid,
       isFree: isFree,
       isVipFree: isVipFree,
-      intro: albumIntro.isNotEmpty ? albumIntro : null,
+      albumIntro: albumIntro.isNotEmpty ? albumIntro : null,
+      playCount: _asInt(row['playCount']),
+      publishedAt: (row['createDateFormat'] ?? row['updateDate'] ?? '')
+          .toString()
+          .trim(),
       breakSecond: (breakSec != null && breakSec > 0) ? breakSec : null,
     );
   }
@@ -1486,14 +2129,91 @@ class XimalayaClient implements MusicProvider {
             '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
       }
     }
+    final rawReplies = row['replies'] as List?;
+    final replies = rawReplies == null
+        ? const <SongComment>[]
+        : rawReplies
+              .whereType<Map<String, dynamic>>()
+              .map(_commentFromJson)
+              .where((r) => r.content.isNotEmpty)
+              .toList();
     return SongComment(
       id: _asInt(row['id']),
       content: _stripHtml((row['content'] ?? '').toString()),
-      userName: (row['nickname'] ?? '喜马拉雅听友').toString(),
+      userName: _stripHtml((row['nickname'] ?? '喜马拉雅听友').toString()),
       avatarUrl: normalizeXimalayaImage(row['smallHeader']),
       likedCount: _asInt(row['likes']),
       timeText: timeText,
+      replyCount: max(_asInt(row['replyCount']), replies.length),
+      replies: replies,
     );
+  }
+
+  static List<String> _extractAlbumTags(Map<String, dynamic> mainInfo) {
+    final seen = <String>{};
+    final out = <String>[];
+    void addTag(Object? raw) {
+      if (raw == null) return;
+      final s = _stripHtml(raw.toString());
+      if (s.isNotEmpty && s.length <= 16 && seen.add(s)) {
+        out.add(s);
+      }
+    }
+
+    if (mainInfo['crumbs'] is Map<String, dynamic>) {
+      final crumbs = mainInfo['crumbs'] as Map<String, dynamic>;
+      addTag(crumbs['categoryTitle'] ?? crumbs['categoryName']);
+      addTag(crumbs['subcategoryDisplayValue'] ?? crumbs['subcategoryName']);
+    }
+    if (mainInfo['metas'] is List) {
+      for (final m in (mainInfo['metas'] as List).whereType<Map>()) {
+        addTag(m['metaDisplayName'] ?? m['metaValue']);
+      }
+    }
+    final rawTags = mainInfo['tags'];
+    if (rawTags is List) {
+      for (final t in rawTags) {
+        if (t is Map) {
+          addTag(t['tagName'] ?? t['name']);
+        } else {
+          addTag(t);
+        }
+      }
+    } else if (rawTags is String && rawTags.isNotEmpty) {
+      for (final part in rawTags.split(RegExp(r'[,，\s]+'))) {
+        addTag(part);
+      }
+    }
+    return out;
+  }
+
+  static bool? _parseFinished(Object? raw) {
+    if (raw == null) return null;
+    if (raw is bool) return raw;
+    final code = _asInt(raw, fallback: -1);
+    if (code == 2) return true;
+    if (code == 1) return false;
+    return null;
+  }
+
+  static int _parseClockSeconds(String? clock) {
+    if (clock == null || clock.trim().isEmpty) return 0;
+    final parts = clock.trim().split(':');
+    if (parts.length == 3) {
+      return (_asInt(parts[0]) * 3600) +
+          (_asInt(parts[1]) * 60) +
+          _asInt(parts[2]);
+    }
+    if (parts.length == 2) {
+      return (_asInt(parts[0]) * 60) + _asInt(parts[1]);
+    }
+    return _asInt(clock);
+  }
+
+  static String _cleanRichText(String input) {
+    if (input.isEmpty) return '';
+    final lines = LyricsParser.parsePlainIntro(input).lines;
+    return lines.map((l) => l.text).join('\n');
   }
 
   static String _stripHtml(String input) {
@@ -1534,7 +2254,23 @@ class _DecodedXmStream {
     required int sizeBytes,
     required int explicitBitrate,
   }) {
-    if (type.contains('128')) {
+    if (type.contains('UHQ') ||
+        type.contains('SHQ') ||
+        type.contains('320') ||
+        type.contains('256')) {
+      final kbps = explicitBitrate > 0
+          ? explicitBitrate
+          : (type.contains('320') ? 320 : 256);
+      return _DecodedXmStream(
+        url: url,
+        quality: AudioQualityLevel.lossless,
+        bitrate: kbps * 1000,
+        format: type.contains('MP3') ? 'mp3' : 'm4a',
+        sizeBytes: sizeBytes,
+        badge: '超清 ${kbps}k',
+      );
+    }
+    if (type.contains('128') || type.contains('HQ')) {
       return _DecodedXmStream(
         url: url,
         quality: AudioQualityLevel.exhigh,

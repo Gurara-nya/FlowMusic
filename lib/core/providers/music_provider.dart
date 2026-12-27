@@ -19,6 +19,18 @@ abstract class MusicProvider {
     int offset = 0,
   }) async => const [];
 
+  Future<List<PlaylistSummary>> fetchSortedCategoryPlaylists({
+    String category = '全部',
+    int limit = 24,
+    int offset = 0,
+    int sort = 1,
+  }) => fetchCategoryPlaylists(category: category, limit: limit, offset: offset);
+
+  Future<SearchSuggestBundle> fetchSearchSuggestions(String keyword) async =>
+      const SearchSuggestBundle();
+
+  Future<AnchorDetailData?> fetchAnchorDetail(int anchorUid) async => null;
+
   Future<SearchResultBundle> search(
     String keyword, {
     int limit = 30,

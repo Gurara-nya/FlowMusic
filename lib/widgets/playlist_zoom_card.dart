@@ -123,6 +123,34 @@ class PlaylistZoomCard extends StatelessWidget {
                                 ),
                               ),
                             ),
+                          if (playlist.cornerBadge case final corner?)
+                            Positioned(
+                              left: 7,
+                              top: 7,
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: ShapeDecoration(
+                                    color: const Color(0xA614151A),
+                                    shape: AppShape.full,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2.5,
+                                    ),
+                                    child: Text(
+                                      corner,
+                                      style: const TextStyle(
+                                        color: Color(0xF2FFFFFF),
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 0.1,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           Positioned(
                             right: 4,
                             bottom: 4,

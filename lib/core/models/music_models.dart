@@ -140,7 +140,16 @@ class Track {
     this.isVipFree = false,
     this.isAuthorized = true,
     this.intro,
+    this.albumIntro,
+    this.draft,
     this.breakSecond,
+    this.playCount = 0,
+    this.likeCount = 0,
+    this.commentCount = 0,
+    this.publishedAt,
+    this.categoryTitle,
+    this.headSkipSec,
+    this.tailSkipSec,
   });
 
   final int id;
@@ -157,7 +166,16 @@ class Track {
   final bool isVipFree;
   final bool isAuthorized;
   final String? intro;
+  final String? albumIntro;
+  final String? draft;
   final int? breakSecond;
+  final int playCount;
+  final int likeCount;
+  final int commentCount;
+  final String? publishedAt;
+  final String? categoryTitle;
+  final int? headSkipSec;
+  final int? tailSkipSec;
 
   String get artistNames => artists.isEmpty
       ? (platform == MusicPlatformId.ximalaya ? '未知主播' : '未知歌手')
@@ -258,7 +276,16 @@ class Track {
       isVipFree: raw['isVipFree'] == true,
       isAuthorized: raw['isAuthorized'] != false,
       intro: raw['intro']?.toString(),
+      albumIntro: raw['albumIntro']?.toString(),
+      draft: raw['draft']?.toString(),
       breakSecond: _asNullableInt(raw['breakSecond']),
+      playCount: _asInt(raw['playCount']),
+      likeCount: _asInt(raw['likeCount']),
+      commentCount: _asInt(raw['commentCount']),
+      publishedAt: raw['publishedAt']?.toString(),
+      categoryTitle: raw['categoryTitle']?.toString(),
+      headSkipSec: _asNullableInt(raw['headSkipSec']),
+      tailSkipSec: _asNullableInt(raw['tailSkipSec']),
     );
   }
 
@@ -277,7 +304,19 @@ class Track {
         if (isVipFree) 'isVipFree': true,
         if (!isAuthorized) 'isAuthorized': false,
         if (intro != null && intro!.isNotEmpty) 'intro': intro,
+        if (albumIntro != null && albumIntro!.isNotEmpty)
+          'albumIntro': albumIntro,
+        if (draft != null && draft!.isNotEmpty) 'draft': draft,
         if (breakSecond != null) 'breakSecond': breakSecond,
+        if (playCount > 0) 'playCount': playCount,
+        if (likeCount > 0) 'likeCount': likeCount,
+        if (commentCount > 0) 'commentCount': commentCount,
+        if (publishedAt != null && publishedAt!.isNotEmpty)
+          'publishedAt': publishedAt,
+        if (categoryTitle != null && categoryTitle!.isNotEmpty)
+          'categoryTitle': categoryTitle,
+        if (headSkipSec != null && headSkipSec! > 0) 'headSkipSec': headSkipSec,
+        if (tailSkipSec != null && tailSkipSec! > 0) 'tailSkipSec': tailSkipSec,
       };
 
   @override
@@ -298,8 +337,12 @@ class PlaylistSummary {
     this.trackCount = 0,
     this.playCount = 0,
     this.creatorName,
+    this.anchorUid,
     this.description,
     this.updateFrequency,
+    this.categoryTitle,
+    this.isFinished,
+    this.score,
     this.isLikedList = false,
     this.isChart = false,
     this.isAlbum = false,
@@ -314,8 +357,12 @@ class PlaylistSummary {
   final int trackCount;
   final int playCount;
   final String? creatorName;
+  final int? anchorUid;
   final String? description;
   final String? updateFrequency;
+  final String? categoryTitle;
+  final bool? isFinished;
+  final double? score;
   final bool isLikedList;
   final bool isChart;
   final bool isAlbum;
@@ -326,16 +373,27 @@ class PlaylistSummary {
   String? resizedCover([int px = 420]) =>
       resizePlatformImage(coverUrl, px, platform: platform);
 
+  String? get cornerBadge {
+    if (platform != MusicPlatformId.ximalaya) return null;
+    if (isVip) return 'VIP';
+    if (isPaid) return '精品';
+    if (score != null && score! >= 8.5) return '${score!.toStringAsFixed(1)}分';
+    if (isFinished == true) return '完结';
+    return null;
+  }
+
   String get subtitle {
     if (updateFrequency != null && updateFrequency!.isNotEmpty) {
       return updateFrequency!;
     }
     final unit = platform == MusicPlatformId.ximalaya ? '集' : '首';
-    if (trackCount > 0 && creatorName != null && creatorName!.isNotEmpty) {
-      return '$creatorName · $trackCount $unit';
-    }
-    if (trackCount > 0) return '$trackCount $unit';
-    if (creatorName != null && creatorName!.isNotEmpty) return creatorName!;
+    final parts = <String>[
+      if (creatorName != null && creatorName!.isNotEmpty) creatorName!,
+      if (trackCount > 0) '$trackCount $unit',
+      if (platform == MusicPlatformId.ximalaya && playCount >= 10000)
+        formatCompactCount(playCount),
+    ];
+    if (parts.isNotEmpty) return parts.join(' · ');
     return platform == MusicPlatformId.ximalaya ? '精选专辑' : '精选歌单';
   }
 
@@ -369,6 +427,56 @@ class PlaylistSummary {
 }
 
 @immutable
+class AnchorSummary {
+  const AnchorSummary({
+    required this.uid,
+    required this.nickname,
+    this.avatarUrl,
+    this.description,
+    this.followersCount = 0,
+    this.tracksCount = 0,
+    this.albumsCount = 0,
+    this.isVerified = false,
+    this.anchorGrade = 0,
+  });
+
+  final int uid;
+  final String nickname;
+  final String? avatarUrl;
+  final String? description;
+  final int followersCount;
+  final int tracksCount;
+  final int albumsCount;
+  final bool isVerified;
+  final int anchorGrade;
+
+  String? resizedAvatar([int px = 256]) =>
+      resizePlatformImage(avatarUrl, px, platform: MusicPlatformId.ximalaya);
+
+  String get statsLine {
+    final parts = <String>[
+      if (followersCount > 0) '${formatCompactCount(followersCount)}粉丝',
+      if (albumsCount > 0) '$albumsCount 张专辑',
+      if (tracksCount > 0) '$tracksCount 条声音',
+    ];
+    return parts.isEmpty ? '喜马拉雅创作者' : parts.join(' · ');
+  }
+}
+
+@immutable
+class AnchorDetailData {
+  const AnchorDetailData({
+    required this.profile,
+    this.albums = const [],
+    this.tracks = const [],
+  });
+
+  final AnchorSummary profile;
+  final List<PlaylistSummary> albums;
+  final List<Track> tracks;
+}
+
+@immutable
 class CollectionDetailData {
   const CollectionDetailData({
     required this.id,
@@ -377,6 +485,16 @@ class CollectionDetailData {
     required this.tracks,
     this.coverUrl,
     this.description,
+    this.outline,
+    this.sellingPoint,
+    this.produceTeam,
+    this.updateDate,
+    this.isFinished,
+    this.playCount = 0,
+    this.subscribeCount = 0,
+    this.tags = const [],
+    this.anchor,
+    this.relatedAlbums = const [],
     this.isAlbum = false,
     this.platform = MusicPlatformId.netease,
     this.totalTrackCount,
@@ -392,6 +510,16 @@ class CollectionDetailData {
   final String subtitle;
   final String? coverUrl;
   final String? description;
+  final String? outline;
+  final String? sellingPoint;
+  final String? produceTeam;
+  final String? updateDate;
+  final bool? isFinished;
+  final int playCount;
+  final int subscribeCount;
+  final List<String> tags;
+  final AnchorSummary? anchor;
+  final List<PlaylistSummary> relatedAlbums;
   final List<Track> tracks;
   final bool isAlbum;
   final MusicPlatformId platform;
@@ -414,6 +542,16 @@ class CollectionDetailData {
     String? subtitle,
     String? coverUrl,
     String? description,
+    String? outline,
+    String? sellingPoint,
+    String? produceTeam,
+    String? updateDate,
+    bool? isFinished,
+    int? playCount,
+    int? subscribeCount,
+    List<String>? tags,
+    AnchorSummary? anchor,
+    List<PlaylistSummary>? relatedAlbums,
     List<Track>? tracks,
     bool? isAlbum,
     int? totalTrackCount,
@@ -429,6 +567,16 @@ class CollectionDetailData {
       subtitle: subtitle ?? this.subtitle,
       coverUrl: coverUrl ?? this.coverUrl,
       description: description ?? this.description,
+      outline: outline ?? this.outline,
+      sellingPoint: sellingPoint ?? this.sellingPoint,
+      produceTeam: produceTeam ?? this.produceTeam,
+      updateDate: updateDate ?? this.updateDate,
+      isFinished: isFinished ?? this.isFinished,
+      playCount: playCount ?? this.playCount,
+      subscribeCount: subscribeCount ?? this.subscribeCount,
+      tags: tags ?? this.tags,
+      anchor: anchor ?? this.anchor,
+      relatedAlbums: relatedAlbums ?? this.relatedAlbums,
       tracks: tracks ?? this.tracks,
       isAlbum: isAlbum ?? this.isAlbum,
       platform: platform,
@@ -454,6 +602,8 @@ class SongStreamInfo {
     this.isLocked = false,
     this.lockReason,
     this.customBadge,
+    this.headSkipSec,
+    this.tailSkipSec,
   });
 
   final String url;
@@ -465,6 +615,8 @@ class SongStreamInfo {
   final bool isLocked;
   final String? lockReason;
   final String? customBadge;
+  final int? headSkipSec;
+  final int? tailSkipSec;
 
   String get badgeText {
     if (customBadge != null && customBadge!.isNotEmpty) return customBadge!;
@@ -486,6 +638,8 @@ class SongComment {
     required this.likedCount,
     required this.timeText,
     this.avatarUrl,
+    this.replyCount = 0,
+    this.replies = const [],
   });
 
   final int id;
@@ -494,6 +648,8 @@ class SongComment {
   final String? avatarUrl;
   final int likedCount;
   final String timeText;
+  final int replyCount;
+  final List<SongComment> replies;
 
   factory SongComment.fromNeteaseJson(Map<String, dynamic> json) {
     final user = json['user'] as Map<String, dynamic>?;
@@ -504,6 +660,24 @@ class SongComment {
       resolvedTime =
           '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
     }
+    final beReplied = json['beReplied'] as List?;
+    final replies = <SongComment>[
+      if (beReplied != null)
+        for (final r in beReplied.whereType<Map<String, dynamic>>())
+          if ((r['content'] ?? '').toString().trim().isNotEmpty)
+            SongComment(
+              id: _asInt(r['beRepliedCommentId']),
+              content: (r['content'] ?? '').toString().trim(),
+              userName:
+                  ((r['user'] as Map<String, dynamic>?)?['nickname'] ?? '云村听众')
+                      .toString(),
+              avatarUrl: _httpsOrNull(
+                (r['user'] as Map<String, dynamic>?)?['avatarUrl'],
+              ),
+              likedCount: 0,
+              timeText: '',
+            ),
+    ];
     return SongComment(
       id: _asInt(json['commentId']),
       content: (json['content'] ?? '').toString().trim(),
@@ -511,6 +685,8 @@ class SongComment {
       avatarUrl: _httpsOrNull(user?['avatarUrl']),
       likedCount: _asInt(json['likedCount']),
       timeText: resolvedTime,
+      replyCount: replies.length,
+      replies: replies,
     );
   }
 }
@@ -586,17 +762,50 @@ class XimalayaAccountProfile {
 }
 
 @immutable
+class SearchSuggestBundle {
+  const SearchSuggestBundle({
+    this.albums = const [],
+    this.keywords = const [],
+  });
+
+  final List<PlaylistSummary> albums;
+  final List<String> keywords;
+
+  bool get isEmpty => albums.isEmpty && keywords.isEmpty;
+}
+
+@immutable
 class SearchResultBundle {
   const SearchResultBundle({
     this.tracks = const [],
     this.playlists = const [],
     this.albums = const [],
+    this.anchors = const [],
   });
 
   final List<Track> tracks;
   final List<PlaylistSummary> playlists;
   final List<AlbumRef> albums;
+  final List<AnchorSummary> anchors;
 }
+
+String formatCompactCount(int count) {
+  if (count >= 100000000) {
+    return '${(count / 100000000).toStringAsFixed(1)}亿';
+  }
+  if (count >= 1000000) {
+    return '${(count / 10000).round()}万';
+  }
+  if (count >= 10000) {
+    return '${(count / 10000).toStringAsFixed(1)}万';
+  }
+  return '$count';
+}
+
+final RegExp _xmLegacyThumbSuffix = RegExp(
+  r'_(?:mobile|web)_(?:small|medium|meduim|large)(?=\.(?:jpg|jpeg|png|webp)$)',
+  caseSensitive: false,
+);
 
 String? normalizeXimalayaImage(Object? value) {
   if (value == null) return null;
@@ -607,18 +816,22 @@ String? normalizeXimalayaImage(Object? value) {
     s = s.substring(0, bangIdx);
   }
   if (s.startsWith('//')) {
-    return 'https:$s';
+    s = 'https:$s';
+  } else if (s.startsWith('http://')) {
+    s = 'https://${s.substring(7)}';
+  } else if (!s.startsWith('https://')) {
+    s = s.startsWith('/')
+        ? 'https://imagev2.xmcdn.com$s'
+        : 'https://imagev2.xmcdn.com/$s';
   }
-  if (s.startsWith('http://')) {
-    return 'https://${s.substring(7)}';
+  // Legacy fdfs.xmcdn.com returns 404 over HTTPS; imagev2.xmcdn.com serves all group/storages assets over HTTPS with CDN resizing.
+  if (s.startsWith('https://fdfs.xmcdn.com/')) {
+    s = 'https://imagev2.xmcdn.com/${s.substring('https://fdfs.xmcdn.com/'.length)}';
   }
-  if (s.startsWith('https://')) {
-    return s;
+  if (s.startsWith('https://imagev2.xmcdn.com/')) {
+    s = s.replaceFirst(_xmLegacyThumbSuffix, '');
   }
-  if (s.startsWith('/')) {
-    return 'https://imagev2.xmcdn.com$s';
-  }
-  return 'https://imagev2.xmcdn.com/$s';
+  return s;
 }
 
 String? resizePlatformImage(
@@ -631,7 +844,17 @@ String? resizePlatformImage(
           (raw.contains('xmcdn.com') ||
               raw.startsWith('storages/') ||
               raw.startsWith('group')))) {
-    return normalizeXimalayaImage(raw);
+    final base = normalizeXimalayaImage(raw);
+    if (base == null) return null;
+    if (base.startsWith('https://imagev2.xmcdn.com/') &&
+        !base.endsWith('.gif') &&
+        !base.endsWith('.svg')) {
+      // Quantize to 256 / 512 so list cards, detail hero, mini-player and
+      // full player share one canonical CoverSource + ImageCache entry.
+      final px = size <= 256 ? 256 : 512;
+      return '$base!op_type=3&columns=$px&rows=$px';
+    }
+    return base;
   }
   return resizeNeteaseImage(raw, size);
 }

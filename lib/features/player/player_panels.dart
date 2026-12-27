@@ -1,15 +1,50 @@
 part of 'now_playing_page.dart';
 
-class _PlainIntroPane extends ConsumerWidget {
+final RegExp _leadingTimestampPattern = RegExp(
+  r'^\s*[\[【(（]?(\d{1,2}:\d{2}(?::\d{2})?)[\]】)）]?\s*[-—–:：·]?\s*(.+)$',
+);
+
+int? _parseTimestampMs(String clock) {
+  final parts = clock.split(':');
+  if (parts.length == 2) {
+    final m = int.tryParse(parts[0]);
+    final s = int.tryParse(parts[1]);
+    if (m == null || s == null || s >= 60) return null;
+    return (m * 60 + s) * 1000;
+  }
+  if (parts.length == 3) {
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final s = int.tryParse(parts[2]);
+    if (h == null || m == null || s == null || m >= 60 || s >= 60) return null;
+    return (h * 3600 + m * 60 + s) * 1000;
+  }
+  return null;
+}
+
+class _PlainIntroPane extends ConsumerStatefulWidget {
   const _PlainIntroPane({required this.playback});
 
   final PlaybackState playback;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_PlainIntroPane> createState() => _PlainIntroPaneState();
+}
+
+class _PlainIntroPaneState extends ConsumerState<_PlainIntroPane> {
+  bool _showFullDraft = false;
+  int? _lastTrackId;
+
+  @override
+  Widget build(BuildContext context) {
     final (lyrics, loading) = ref.watch(
       playerControllerProvider.select((s) => (s.lyrics, s.isLoadingLyrics)),
     );
+    final track = widget.playback.currentTrack;
+    if (track?.id != _lastTrackId) {
+      _lastTrackId = track?.id;
+      _showFullDraft = false;
+    }
     return SpringSwap(
       resizes: false,
       fadeThrough: true,
@@ -24,7 +59,8 @@ class _PlainIntroPane extends ConsumerWidget {
         child: ActivityIndicator(size: 24, color: Color(0xCCFFFFFF)),
       );
     }
-    final track = playback.currentTrack;
+    final track = widget.playback.currentTrack;
+    final controller = ref.read(playerControllerProvider.notifier);
     final paragraphs = [
       for (final line in lyrics.lines)
         if (line.text.trim().isNotEmpty) line.text.trim(),
@@ -32,19 +68,43 @@ class _PlainIntroPane extends ConsumerWidget {
     if (paragraphs.isEmpty) {
       return Center(
         key: const ValueKey('intro-empty'),
-        child: Text(
-          track?.album.name.isNotEmpty == true
-              ? '${track!.album.name}\n暂无单集文字简介'
-              : '暂无单集文字简介',
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: Color(0xB2FFFFFF),
-            fontSize: 15,
-            height: 1.6,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: [
+            Text(
+              track?.album.name.isNotEmpty == true
+                  ? '${track!.album.name}\n暂无单集文字简介'
+                  : '暂无单集文字简介',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Color(0xB2FFFFFF),
+                fontSize: 15,
+                height: 1.6,
+              ),
+            ),
+            if (track != null && track.album.id > 0)
+              _IntroActionPill(
+                glyph: MusicGlyphs.album,
+                label: '查看专辑详情',
+                onTap: () => _openAlbumSheet(context, track),
+              ),
+          ],
         ),
       );
     }
+
+    const foldLimit = 18;
+    final canFoldLongText = paragraphs.length > foldLimit;
+    final headParagraphs = canFoldLongText
+        ? paragraphs.take(foldLimit).toList()
+        : paragraphs;
+    final extraParagraphs = canFoldLongText
+        ? paragraphs.skip(foldLimit).toList()
+        : const <String>[];
+    final anchorId = track?.artists.firstOrNull?.id ?? 0;
+    final headSkipSec =
+        track?.headSkipSec ?? widget.playback.streamInfo?.headSkipSec;
 
     return _PlayerList(
       slivers: [
@@ -83,22 +143,101 @@ class _PlainIntroPane extends ConsumerWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${track.artistNames} · ${track.album.name}',
+                        [
+                          track.artistNames,
+                          if (track.album.name.isNotEmpty) track.album.name,
+                          if (track.playCount >= 1000)
+                            '${formatCompactCount(track.playCount)}播放',
+                          if (track.publishedAt != null &&
+                              track.publishedAt!.isNotEmpty)
+                            track.publishedAt!,
+                        ].join(' · '),
                         style: const TextStyle(
                           color: Color(0x9EFFFFFF),
                           fontSize: 12.5,
                         ),
                       ),
+                      if (track.album.id > 0 ||
+                          anchorId > 0 ||
+                          (headSkipSec != null && headSkipSec > 0)) ...[
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (track.album.id > 0)
+                              _IntroActionPill(
+                                glyph: MusicGlyphs.album,
+                                label: '所属专辑',
+                                onTap: () => _openAlbumSheet(context, track),
+                              ),
+                            if (anchorId > 0)
+                              _IntroActionPill(
+                                glyph: MusicGlyphs.user,
+                                label: '主播主页',
+                                onTap: () => _openAnchorSheet(
+                                  context,
+                                  AnchorSummary(
+                                    uid: anchorId,
+                                    nickname: track.artistNames,
+                                  ),
+                                ),
+                              ),
+                            if (headSkipSec != null && headSkipSec > 0)
+                              _IntroActionPill(
+                                glyph: MusicGlyphs.skipNext,
+                                label: '跳过片头 ${headSkipSec}s',
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  controller.seek(
+                                    Duration(seconds: headSkipSec),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 14),
                     ],
-                    for (var i = 0; i < paragraphs.length; i++) ...[
+                    for (var i = 0; i < headParagraphs.length; i++) ...[
                       if (i > 0) const SizedBox(height: 10),
-                      Text(
-                        paragraphs[i],
-                        style: const TextStyle(
-                          color: Color(0xEBFFFFFF),
-                          fontSize: 14.5,
-                          height: 1.6,
+                      _buildIntroParagraph(
+                        headParagraphs[i],
+                        controller,
+                        trackDurationMs: track?.durationMs ?? 0,
+                      ),
+                    ],
+                    if (extraParagraphs.isNotEmpty)
+                      SpringReveal(
+                        visible: _showFullDraft,
+                        axis: Axis.vertical,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (var i = 0; i < extraParagraphs.length; i++) ...[
+                              const SizedBox(height: 10),
+                              _buildIntroParagraph(
+                                extraParagraphs[i],
+                                controller,
+                                trackDurationMs: track?.durationMs ?? 0,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    if (canFoldLongText) ...[
+                      const SizedBox(height: 14),
+                      Center(
+                        child: _IntroActionPill(
+                          glyph: AppGlyphs.chevronDown,
+                          rotateGlyph: _showFullDraft,
+                          label: _showFullDraft
+                              ? '收起长文稿'
+                              : '展开完整简介与文稿（共 ${paragraphs.length} 段）',
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _showFullDraft = !_showFullDraft);
+                          },
                         ),
                       ),
                     ],
@@ -109,6 +248,180 @@ class _PlainIntroPane extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildIntroParagraph(
+    String line,
+    PlayerController controller, {
+    required int trackDurationMs,
+  }) {
+    if (line == '── 节目文稿 ──') {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 6),
+        child: Text(
+          '── 节目文稿 ──',
+          style: TextStyle(
+            color: Color(0xB8FFFFFF),
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.6,
+          ),
+        ),
+      );
+    }
+
+    final m = _leadingTimestampPattern.firstMatch(line);
+    if (m != null) {
+      final clock = m.group(1)!;
+      final rest = m.group(2)!.trim();
+      final targetMs = _parseTimestampMs(clock);
+      if (targetMs != null &&
+          rest.isNotEmpty &&
+          (trackDurationMs <= 0 || targetMs <= trackDurationMs + 5000)) {
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1, right: 8),
+              child: ElasticPress(
+                child: PressSurface(
+                  fill: const Color(0x28FFFFFF),
+                  shape: AppShape.full,
+                  inkColor: const Color(0x44FFFFFF),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    controller.seek(Duration(milliseconds: targetMs));
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      clock,
+                      style: const TextStyle(
+                        color: Color(0xFFFFFFFF),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [ui.FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                rest,
+                style: const TextStyle(
+                  color: Color(0xEBFFFFFF),
+                  fontSize: 14.5,
+                  height: 1.6,
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+    }
+
+    return Text(
+      line,
+      style: const TextStyle(
+        color: Color(0xEBFFFFFF),
+        fontSize: 14.5,
+        height: 1.6,
+      ),
+    );
+  }
+
+  void _openAlbumSheet(BuildContext context, Track track) {
+    showSheet<void>(
+      context: context,
+      builder: (_) => ProviderScope(
+        overrides: [
+          browsePlatformProvider.overrideWithValue(track.platform),
+        ],
+        child: CollectionDetailPage(
+          initialTitle: track.album.name,
+          initialCoverUrl: track.album.coverUrl,
+          albumId: track.album.id,
+          platform: track.platform,
+        ),
+      ),
+    );
+  }
+
+  void _openAnchorSheet(BuildContext context, AnchorSummary anchor) {
+    showSheet<void>(
+      context: context,
+      builder: (_) => ProviderScope(
+        overrides: [
+          browsePlatformProvider.overrideWithValue(MusicPlatformId.ximalaya),
+        ],
+        child: AnchorDetailPage(initialAnchor: anchor),
+      ),
+    );
+  }
+}
+
+class _IntroActionPill extends StatelessWidget {
+  const _IntroActionPill({
+    required this.glyph,
+    required this.label,
+    required this.onTap,
+    this.rotateGlyph = false,
+  });
+
+  final Glyph glyph;
+  final String label;
+  final VoidCallback onTap;
+  final bool rotateGlyph;
+
+  @override
+  Widget build(BuildContext context) {
+    return ElasticPress(
+      child: PressSurface(
+        fill: const Color(0x22FFFFFF),
+        shape: AppShape.full,
+        inkColor: const Color(0x40FFFFFF),
+        onPressed: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SpringBuilder(
+                value: rotateGlyph ? 1.0 : 0.0,
+                spring: Springs.layout,
+                builder: (context, turn, child) => Transform.rotate(
+                  angle: turn * math.pi,
+                  child: child,
+                ),
+                child: GlyphIcon(
+                  glyph,
+                  size: 13.5,
+                  color: const Color(0xE8FFFFFF),
+                ),
+              ),
+              const SizedBox(width: 5),
+              SpringSize(
+                axis: Axis.horizontal,
+                alignment: Alignment.centerLeft,
+                child: ChangingText(
+                  label,
+                  style: const TextStyle(
+                    color: Color(0xF0FFFFFF),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -150,90 +463,9 @@ class _CommentsPane extends StatelessWidget {
           sliver: SuperSliverList(
             extentEstimation: (index, _) => 96.0,
             delegate: SliverChildBuilderDelegate((context, index) {
-              final c = playback.comments[index];
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: DecoratedBox(
-                  decoration: const ShapeDecoration(
-                    color: Color(0x1CFFFFFF),
-                    shape: RoundedSuperellipseBorder(
-                      borderRadius: BorderRadius.all(
-                        Radius.circular(FlowRadius.row),
-                      ),
-                      side: BorderSide(color: Color(0x1EFFFFFF)),
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            ClipOval(
-                              child: c.avatarUrl != null
-                                  ? MusicArtwork.network(
-                                      c.avatarUrl!,
-                                      width: 28,
-                                      height: 28,
-                                    )
-                                  : Container(
-                                      width: 28,
-                                      height: 28,
-                                      color: const Color(0x33FFFFFF),
-                                    ),
-                            ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Text(
-                                c.userName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFFFFFFFF),
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ),
-                            const GlyphIcon(
-                              MusicGlyphs.heart,
-                              size: 13,
-                              color: Color(0x99FFFFFF),
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '${c.likedCount}',
-                              style: const TextStyle(
-                                color: Color(0x99FFFFFF),
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 9),
-                        Text(
-                          c.content,
-                          style: const TextStyle(
-                            color: Color(0xEBFFFFFF),
-                            fontSize: 14,
-                            height: 1.45,
-                          ),
-                        ),
-                        if (c.timeText.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            c.timeText,
-                            style: const TextStyle(
-                              color: Color(0x75FFFFFF),
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+                child: _CommentCard(comment: playback.comments[index]),
               );
             }, childCount: playback.comments.length),
           ),
@@ -241,6 +473,211 @@ class _CommentsPane extends StatelessWidget {
       ],
     );
   }
+}
+
+class _CommentCard extends StatefulWidget {
+  const _CommentCard({required this.comment});
+
+  final SongComment comment;
+
+  @override
+  State<_CommentCard> createState() => _CommentCardState();
+}
+
+class _CommentCardState extends State<_CommentCard> {
+  bool _repliesExpanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.comment;
+    final avatar = resizePlatformImage(
+      c.avatarUrl,
+      256,
+      platform:
+          c.avatarUrl != null && c.avatarUrl!.contains('xmcdn.com')
+          ? MusicPlatformId.ximalaya
+          : MusicPlatformId.netease,
+    );
+    final replies = c.replies;
+    final hasExtraReplies = replies.length > 1;
+
+    return DecoratedBox(
+      decoration: const ShapeDecoration(
+        color: Color(0x1CFFFFFF),
+        shape: RoundedSuperellipseBorder(
+          borderRadius: BorderRadius.all(Radius.circular(FlowRadius.row)),
+          side: BorderSide(color: Color(0x1EFFFFFF)),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                ClipOval(
+                  child: avatar != null
+                      ? MusicArtwork.network(avatar, width: 28, height: 28)
+                      : Container(
+                          width: 28,
+                          height: 28,
+                          color: const Color(0x33FFFFFF),
+                        ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    c.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFFFFFFF),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+                const GlyphIcon(
+                  MusicGlyphs.heart,
+                  size: 13,
+                  color: Color(0x99FFFFFF),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '${c.likedCount}',
+                  style: const TextStyle(
+                    color: Color(0x99FFFFFF),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 9),
+            Text(
+              c.content,
+              style: const TextStyle(
+                color: Color(0xEBFFFFFF),
+                fontSize: 14,
+                height: 1.45,
+              ),
+            ),
+            if (replies.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              DecoratedBox(
+                decoration: const ShapeDecoration(
+                  color: Color(0x14FFFFFF),
+                  shape: RoundedSuperellipseBorder(
+                    borderRadius: BorderRadius.all(Radius.circular(10)),
+                    side: BorderSide(color: Color(0x18FFFFFF)),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildReplyLine(replies.first),
+                      if (hasExtraReplies)
+                        SpringReveal(
+                          visible: _repliesExpanded,
+                          axis: Axis.vertical,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (var i = 1; i < replies.length; i++) ...[
+                                const SizedBox(height: 7),
+                                _buildReplyLine(replies[i]),
+                              ],
+                            ],
+                          ),
+                        ),
+                      if (hasExtraReplies) ...[
+                        const SizedBox(height: 7),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(
+                              () => _repliesExpanded = !_repliesExpanded,
+                            );
+                          },
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SpringSize(
+                                axis: Axis.horizontal,
+                                alignment: Alignment.centerLeft,
+                                child: ChangingText(
+                                  _repliesExpanded
+                                      ? '收起回复'
+                                      : '展开全部 ${replies.length} 条回复',
+                                  style: const TextStyle(
+                                    color: Color(0xB8FFFFFF),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 3),
+                              SpringBuilder(
+                                value: _repliesExpanded ? 1.0 : 0.0,
+                                spring: Springs.layout,
+                                builder: (context, turn, child) =>
+                                    Transform.rotate(
+                                      angle: turn * math.pi,
+                                      child: child,
+                                    ),
+                                child: const GlyphIcon(
+                                  AppGlyphs.chevronDown,
+                                  size: 12,
+                                  color: Color(0xB8FFFFFF),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (c.timeText.isNotEmpty || (c.replyCount > 0 && replies.isEmpty)) ...[
+              const SizedBox(height: 6),
+              Text(
+                [
+                  if (c.timeText.isNotEmpty) c.timeText,
+                  if (c.replyCount > 0 && replies.isEmpty)
+                    '${c.replyCount} 条回复',
+                ].join(' · '),
+                style: const TextStyle(color: Color(0x75FFFFFF), fontSize: 11),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReplyLine(SongComment reply) => Text.rich(
+    TextSpan(
+      children: [
+        TextSpan(
+          text: '${reply.userName}：',
+          style: const TextStyle(
+            color: Color(0xCCFFFFFF),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        TextSpan(
+          text: reply.content,
+          style: const TextStyle(color: Color(0xD8FFFFFF)),
+        ),
+      ],
+    ),
+    style: const TextStyle(fontSize: 12.5, height: 1.42),
+  );
 }
 
 class _QueuePane extends StatelessWidget {

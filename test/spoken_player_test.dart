@@ -52,12 +52,44 @@ void main() {
       expect(ctrl.timeline.rate, 1.5);
       expect(find.text('高清 128k · 1.5x'), findsWidgets);
 
-      // 3. Verify plain-text 简介 panel renders HTML-stripped episode description
+      // 2b. Verify native sleep timer option in optical capsule menu
+      app.forget();
+      ctrl.setSleepTimer(stopAfterCurrent: true);
+      await app.run(520);
+      expect(
+        app.state.read(playerControllerProvider).sleepStopAfterCurrent,
+        isTrue,
+      );
+      expect(find.textContaining('播完停'), findsWidgets);
+      app.expectSmooth('enable sleep timer badge');
+      ctrl.setSleepTimer();
+      await app.run(520);
+      expect(app.state.read(playerControllerProvider).hasSleepTimer, isFalse);
+      app.expectSmooth('disable sleep timer badge');
+
+      // 3. Verify plain-text 简介 panel renders HTML-stripped episode description & tappable timestamp pill
       await t.tap(find.text('简介'));
       await app.run(760);
       expect(find.text('第一集节目简介：探索深空信号。'), findsOneWidget);
       expect(find.text('适合夜间收听。'), findsOneWidget);
+      expect(find.text('01:30'), findsOneWidget);
       app.expectSmooth('open plain-text intro panel');
+
+      await t.tap(find.text('01:30'));
+      await app.run(240);
+      expect(ctrl.timeline.position.inSeconds, 90);
+
+      // 3b. Switch to 热评 panel and verify spring expansion of nested comment replies
+      app.forget();
+      await t.tap(find.text('热评'));
+      await app.run(760);
+      app.expectSmooth('switch to spoken comments panel');
+      expect(find.text('展开全部 2 条回复'), findsOneWidget);
+      app.forget();
+      await t.tap(find.text('展开全部 2 条回复'));
+      await app.run(680);
+      app.expectSmooth('expand nested comment replies');
+      expect(find.textContaining('夜航船长：'), findsOneWidget);
 
       // 4. Verify locked VIP episode (index 2) pauses immediately without runaway auto-skipping
       await ctrl.jumpToIndex(2);

@@ -505,11 +505,15 @@ class LyricsParser {
     if (raw == null || raw.trim().isEmpty) return ParsedLyrics.empty;
     var text = raw
         .replaceAll(
-          RegExp(r'<\s*(?:br|p|div|li|tr|h[1-6])\b[^>]*>', caseSensitive: false),
+          RegExp(r'<\s*li\b[^>]*>', caseSensitive: false),
+          '\n• ',
+        )
+        .replaceAll(
+          RegExp(r'<\s*(?:br|p|div|tr|h[1-6]|blockquote|section)\b[^>]*>', caseSensitive: false),
           '\n',
         )
         .replaceAll(
-          RegExp(r'</\s*(?:p|div|li|tr|h[1-6])\s*>', caseSensitive: false),
+          RegExp(r'</\s*(?:p|div|li|tr|h[1-6]|blockquote|section)\s*>', caseSensitive: false),
           '\n',
         )
         .replaceAll(RegExp(r'<[^>]+>'), '')
@@ -519,13 +523,27 @@ class LyricsParser {
         .replaceAll('&lsquo;', '‘')
         .replaceAll('&rsquo;', '’')
         .replaceAll('&mdash;', '—')
+        .replaceAll('&ndash;', '–')
         .replaceAll('&hellip;', '…')
-        .replaceAll('&#39;', "'");
+        .replaceAll('&middot;', '·')
+        .replaceAll('&#39;', "'")
+        .replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+          final code = int.tryParse(m.group(1)!);
+          return (code != null && code > 0 && code <= 0x10FFFF)
+              ? String.fromCharCode(code)
+              : '';
+        })
+        .replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+          final code = int.tryParse(m.group(1)!, radix: 16);
+          return (code != null && code > 0 && code <= 0x10FFFF)
+              ? String.fromCharCode(code)
+              : '';
+        });
     text = _unescapeXml(text);
     final lines = <LyricLine>[];
     for (final rawLine in text.split(RegExp(r'[\r\n]+'))) {
       final cleaned = rawLine.replaceAll(RegExp(r'[ \t]+'), ' ').trim();
-      if (cleaned.isNotEmpty) {
+      if (cleaned.isNotEmpty && cleaned != '•') {
         lines.add(LyricLine(startMs: 0, endMs: 0, text: cleaned));
       }
     }

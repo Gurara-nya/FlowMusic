@@ -115,18 +115,24 @@ class ArtworkHero extends StatelessWidget {
 class CollectionRoute<T> extends CardPageRoute<T> {
   CollectionRoute({required super.builder});
 
-  static final _travel = SpringDescription.withDampingRatio(
+  static final _openTravel = SpringDescription.withDampingRatio(
     mass: 1,
-    stiffness: 84,
-    ratio: .85,
+    stiffness: 96,
+    ratio: .76,
+  );
+
+  static final _closeTravel = SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: 86,
+    ratio: .78,
   );
 
   @override
-  SpringDescription get openSpring => _travel;
+  SpringDescription get openSpring => _openTravel;
   @override
-  SpringDescription get closeSpring => _travel;
+  SpringDescription get closeSpring => _closeTravel;
   @override
-  SpringDescription get dragBackReleaseSpring => _travel;
+  SpringDescription get dragBackReleaseSpring => _openTravel;
   @override
   bool get dragBackStopsAtEdge => true;
 
@@ -198,7 +204,7 @@ class CollectionRoute<T> extends CardPageRoute<T> {
               clipBehavior: gap == 0 ? Clip.none : Clip.antiAlias,
               child: Fade(
                 opacity: (1 - gap * gap * gap).clamp(0.0, 1.0),
-                child: child!,
+                child: RepaintBoundary(child: child!),
               ),
             ),
           ),
@@ -281,7 +287,7 @@ class ArtworkRoute extends CollectionRoute<void> {
                 _returnTo ?? start,
                 Offset.zero & size,
               );
-              return ClipPath(
+              return ClipRSuperellipse(
                 clipBehavior: p == 1 ? Clip.none : Clip.antiAlias,
                 clipper: _ArtMask(outline, radius * (1 - p)),
                 child: Fade(
@@ -295,7 +301,10 @@ class ArtworkRoute extends CollectionRoute<void> {
                       child: Transform.scale(
                         scale: flight.scale,
                         alignment: Alignment.topLeft,
-                        child: Fade(opacity: flight.content, child: child),
+                        child: Fade(
+                          opacity: flight.content,
+                          child: RepaintBoundary(child: child),
+                        ),
                       ),
                     ),
                   ),
@@ -368,16 +377,14 @@ class _CoverFlight extends RectTween {
   }
 }
 
-class _ArtMask extends CustomClipper<Path> {
+class _ArtMask extends CustomClipper<RSuperellipse> {
   const _ArtMask(this.bounds, this.radius);
   final Rect bounds;
   final double radius;
 
   @override
-  Path getClip(Size size) => Path()
-    ..addRSuperellipse(
-      RSuperellipse.fromRectAndRadius(bounds, Radius.circular(radius)),
-    );
+  RSuperellipse getClip(Size size) =>
+      RSuperellipse.fromRectAndRadius(bounds, Radius.circular(radius));
 
   @override
   bool shouldReclip(_ArtMask old) =>

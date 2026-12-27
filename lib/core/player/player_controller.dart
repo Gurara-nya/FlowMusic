@@ -55,6 +55,8 @@ class PlaybackState {
     this.isLoadingComments = false,
     this.errorMessage,
     this.requiresXimalayaLogin = false,
+    this.sleepStopAfterCurrent = false,
+    this.sleepRemainingMinutes,
     this.likedTracks = const [],
     this.recentTracks = const [],
   });
@@ -79,11 +81,16 @@ class PlaybackState {
   final bool isLoadingComments;
   final String? errorMessage;
   final bool requiresXimalayaLogin;
+  final bool sleepStopAfterCurrent;
+  final int? sleepRemainingMinutes;
   final List<Track> likedTracks;
   final List<Track> recentTracks;
 
   bool get hasTrack => currentTrack != null;
   bool get isSpokenTrack => currentTrack?.platform == MusicPlatformId.ximalaya;
+  bool get hasSleepTimer =>
+      sleepStopAfterCurrent ||
+      (sleepRemainingMinutes != null && sleepRemainingMinutes! > 0);
 
   bool isLiked(Track? track) {
     if (track == null) return false;
@@ -123,6 +130,9 @@ class PlaybackState {
     String? errorMessage,
     bool? requiresXimalayaLogin,
     bool clearError = false,
+    bool? sleepStopAfterCurrent,
+    int? sleepRemainingMinutes,
+    bool clearSleepMinutes = false,
     List<Track>? likedTracks,
     List<Track>? recentTracks,
   }) {
@@ -147,6 +157,11 @@ class PlaybackState {
       requiresXimalayaLogin: clearError
           ? false
           : (requiresXimalayaLogin ?? this.requiresXimalayaLogin),
+      sleepStopAfterCurrent:
+          sleepStopAfterCurrent ?? this.sleepStopAfterCurrent,
+      sleepRemainingMinutes: clearSleepMinutes
+          ? null
+          : (sleepRemainingMinutes ?? this.sleepRemainingMinutes),
       likedTracks: likedTracks ?? this.likedTracks,
       recentTracks: recentTracks ?? this.recentTracks,
     );
@@ -180,6 +195,8 @@ final playerPresentationProvider = Provider<PlaybackState>((ref) {
         s.isLoadingComments,
         s.errorMessage,
         s.requiresXimalayaLogin,
+        s.sleepStopAfterCurrent,
+        s.sleepRemainingMinutes,
         s.likedTracks,
       ),
     ),
@@ -215,6 +232,8 @@ class PlayerController extends Notifier<PlaybackState> {
   int _lastLocalProgressMs = 0;
   int _lastCloudProgressMs = 0;
   Timer? _persistVolume;
+  Timer? _sleepTickTimer;
+  int? _sleepDeadlineEpochMs;
   double? _unsavedVolume;
   int get transportRevision => _command;
   PlaybackRepeatMode _beforeShuffle = PlaybackRepeatMode.loopAll;
@@ -246,6 +265,7 @@ class PlayerController extends Notifier<PlaybackState> {
       _session?.dispose();
       _session = null;
       _persistVolume?.cancel();
+      _sleepTickTimer?.cancel();
       _saveVolume(prefs);
       timeline.dispose();
     });
@@ -993,6 +1013,75 @@ class PlayerController extends Notifier<PlaybackState> {
     );
   }
 
+  void setSleepTimer({int? minutes, bool stopAfterCurrent = false}) {
+    _sleepTickTimer?.cancel();
+    _sleepTickTimer = null;
+    _sleepDeadlineEpochMs = null;
+
+    if (stopAfterCurrent) {
+      state = state.copyWith(
+        sleepStopAfterCurrent: true,
+        clearSleepMinutes: true,
+      );
+      showFlowBanner(
+        state.isSpokenTrack ? '已开启定时：播完本集后自动暂停' : '已开启定时：播完当前歌曲后自动暂停',
+      );
+      return;
+    }
+
+    if (minutes != null && minutes > 0) {
+      _sleepDeadlineEpochMs =
+          DateTime.now().millisecondsSinceEpoch + minutes * 60 * 1000;
+      state = state.copyWith(
+        sleepStopAfterCurrent: false,
+        sleepRemainingMinutes: minutes,
+      );
+      _sleepTickTimer = Timer.periodic(
+        const Duration(seconds: 15),
+        (_) => _checkSleepDeadline(),
+      );
+      showFlowBanner('已开启睡眠定时：$minutes 分钟后自动暂停');
+      return;
+    }
+
+    if (state.hasSleepTimer) {
+      state = state.copyWith(
+        sleepStopAfterCurrent: false,
+        clearSleepMinutes: true,
+      );
+      showFlowBanner('已关闭睡眠定时');
+    }
+  }
+
+  void _checkSleepDeadline() {
+    if (!ref.mounted) return;
+    final deadline = _sleepDeadlineEpochMs;
+    if (deadline == null) {
+      _sleepTickTimer?.cancel();
+      _sleepTickTimer = null;
+      return;
+    }
+    final remainingMs = deadline - DateTime.now().millisecondsSinceEpoch;
+    if (remainingMs <= 0) {
+      _sleepTickTimer?.cancel();
+      _sleepTickTimer = null;
+      _sleepDeadlineEpochMs = null;
+      state = state.copyWith(
+        sleepStopAfterCurrent: false,
+        clearSleepMinutes: true,
+      );
+      if (state.isPlaying || state.playWhenReady) {
+        unawaited(pause());
+      }
+      showFlowBanner('睡眠定时已到，已自动暂停播放');
+      return;
+    }
+    final nextMins = max(1, (remainingMs / 60000).ceil());
+    if (state.sleepRemainingMinutes != nextMins) {
+      state = state.copyWith(sleepRemainingMinutes: nextMins);
+    }
+  }
+
   void toggleRepeatOne() {
     state = state.copyWith(
       repeatMode: state.repeatMode == PlaybackRepeatMode.repeatOne
@@ -1111,6 +1200,24 @@ class PlayerController extends Notifier<PlaybackState> {
           return;
         }
       }
+    }
+
+    if (state.sleepStopAfterCurrent) {
+      _session?.dispose();
+      _session = null;
+      timeline.setPlaying(false);
+      state = state.copyWith(
+        isPlaying: false,
+        playWhenReady: false,
+        sleepStopAfterCurrent: false,
+        clearSleepMinutes: true,
+      );
+      showFlowBanner(
+        finishedTrack?.platform == MusicPlatformId.ximalaya
+            ? '本集播放完毕，睡眠定时已暂停播放'
+            : '当前歌曲播放完毕，睡眠定时已暂停播放',
+      );
+      return;
     }
 
     if (_upNext == null &&

@@ -1,13 +1,13 @@
-# 1.9 · 喜马拉雅纯 Dart 原生直连与统一播放器
+# 1.9 · 喜马拉雅纯 Dart 原生直连、灵动 Q 弹动效与统一播放器
 
 [下载正式版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [1.8 说明](../flow-v8/README.md) · [软件更新](../flow-v7/README.md) · [项目主页](../../README.md)
 
-## 架构概述
+## 架构概述（1.9.0 – 1.9.1）
 
-喜马拉雅现已彻底脱离 `flutter_inappwebview` / Edge WebView2 网页层，通过纯 Dart 实现的 [XimalayaClient](../../lib/core/providers/ximalaya_client.dart) 与 [XimalayaCrypto](../../lib/core/providers/ximalaya_crypto.dart) 直连线上接口，并与网易云音乐 **100% 共用同一套推荐、探索、音乐库、详情页与 `PlaybackSurface` 原生播放器**。
+喜马拉雅现已彻底脱离 `flutter_inappwebview` / Edge WebView2 网页层，通过纯 Dart 实现的 [XimalayaClient](../../lib/core/providers/ximalaya_client.dart) 与 [XimalayaCrypto](../../lib/core/providers/ximalaya_crypto.dart) 直连线上接口，并与网易云音乐 **100% 共用同一套推荐、探索、音乐库、详情页、主播主页与 `PlaybackSurface` 原生播放器**。
 
-- **纯 Dart 签名与音源流解密**：内置服务器时钟校准、`xm-sign` 动态签名、`mobile-playpage` AES-128-ECB 与 `mpay` 种子表/RC4 音源流解密，直出 `.m4a` / `.mp3` 交由原生 `audioplayers` 解码，Windows 便携包不再依赖系统 WebView2 运行时。
-- **原生双标签登录与双向订阅**：在 `prism_ui` 光学弹窗内提供「扫码登录 + Cookie 登录」；已登录时详情页星标收藏可双向同步喜马拉雅云端「我的订阅」，并自动无损迁移 `1.8` 旧版本机收藏记录。
-- **按源隔离音乐库与全局单一队列**：顶部切换「网易云 | 喜马拉雅」仅切换浏览栈与按源隔离的个人音乐库（账号、红心喜欢、最近记录、收藏与订阅互不串台），不打断底部正在播放的音频，支持跨平台入队。
-- **大体量有声书选集与多端断点续播**：[CollectionDetailPage](../../lib/features/detail/collection_detail_page.dart) 为有声专辑提供「正序 / 倒序」、分段选集胶囊、触底自动续载与跨页连播；[ListeningProgressNotifier](../../lib/core/player/listening_progress.dart) 自动保存本机单集/专辑进度，并在已登录时与喜马拉雅云端历史收听进度双向同步。
-- **统一播放页有声自适应**：在 [PlaybackSurface](../../lib/features/player/now_playing_page.dart) 中播放喜马拉雅节目时，两侧按键自动切换为 `−15s / +15s`，音质胶囊扩展为清晰度与 `0.75x ~ 2.0x` 倍速菜单，第二面板展示纯文本节目简介；遇到无权限的 VIP/付费锁定分集立即暂停并轻量提示，绝不连续跳集。
+- **四级音源流解密与抗风控兜底**：内置服务器时钟校准与 `xm-sign` 动态签名，串联 `mobile-playpage/track/v3` AES-128-ECB 解密、`mpay` 种子表/RC4 VIP 已购令牌解密、`mobile/v1/track/ca/playpage` 非标 ESI 清洗直连与自定义兜底 API，直出 `.m4a` / `.mp3` 交由原生 `audioplayers` 解码，Windows 便携包不再依赖系统 WebView2 运行时。
+- **全量内容解析与原生主播主页**：支持 20 大官方一级分类与「综合 / 最新 / 最热」排序、首页「热播榜 / 飙升榜 / 新品榜 / 免费榜」四榜单实时切换、`search.ximalaya.com/suggest` 搜索实时联想与专辑直达、「专辑 / 声音 / 主播」三栏搜索，以及聚合主播资料、代表作专辑与最新声音的 [AnchorDetailPage](../../lib/features/detail/anchor_detail_page.dart)；封面统一升级至 `imagev2.xmcdn.com` 512px/256px CDN 裁剪加速。
+- **单集完整简介、文稿、章节定位与二级热评**：通过 `/revision/track/simple` 独立解析单集完整 `richIntro` 与创作者文字文稿（`draft`），自动识别节目时间轴（如 `[01:30]`）生成可点击跳转胶囊及一键「跳过片头」，热评面板支持二级神评回复弹簧折叠展开。
+- **灵动 Q 弹物理曲线与零卡帧合成优化**：重调校全局欠阻尼弹簧组（`Springs.layout`、`Springs.lively`、`Springs.page`、`CollectionRoute`），为图标状态切换、`±15s` 速度累加旋转脉冲、胶囊选中果冻微弹与播放器收放回弹注入灵动反馈；`ArtworkRoute` 升级为硬件加速 `ClipRSuperellipse` 解析裁剪与独立 `RepaintBoundary`，配合 `PageStage` 离场 GPU 快照实现高刷零掉帧。
+- **原生睡眠定时、双向订阅与多端断点续播**：顶栏音质胶囊内置睡眠定时（`播完当前暂停` 及 `15/30/45/60 分钟`）；[CollectionDetailPage](../../lib/features/detail/collection_detail_page.dart) 提供正倒序、分段选集、跨页连播与单节点连续展开长简介；已登录时双向同步喜马拉雅「我的订阅」与云端历史收听进度。

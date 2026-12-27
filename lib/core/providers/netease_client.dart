@@ -532,6 +532,21 @@ class NeteaseClient implements MusicProvider {
   }
 
   @override
+  Future<List<PlaylistSummary>> fetchSortedCategoryPlaylists({
+    String category = '全部',
+    int limit = 24,
+    int offset = 0,
+    int sort = 1,
+  }) => fetchCategoryPlaylists(category: category, limit: limit, offset: offset);
+
+  @override
+  Future<SearchSuggestBundle> fetchSearchSuggestions(String keyword) async =>
+      const SearchSuggestBundle();
+
+  @override
+  Future<AnchorDetailData?> fetchAnchorDetail(int anchorUid) async => null;
+
+  @override
   Future<List<PlaylistSummary>> fetchCategoryPlaylists({
     String category = '全部',
     int limit = 24,

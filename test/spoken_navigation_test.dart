@@ -59,13 +59,41 @@ void main() {
 
       expect(find.textContaining('专辑 (2)'), findsOneWidget);
       expect(find.textContaining('声音 (3)'), findsOneWidget);
+      expect(find.textContaining('主播 (1)'), findsOneWidget);
+      expect(find.text('深空广播剧'), findsOneWidget);
       expect(find.text('深空纪元有声剧'), findsWidgets);
+
+      // Switch to 主播 tab smoothly and open AnchorDetailPage
+      app.forget();
+      await t.tap(find.textContaining('主播 (1)'));
+      await app.run(720);
+      app.expectSmooth('switch search to Ximalaya anchor tab');
+      expect(find.text('有声剧场'), findsWidgets);
 
       // Switch back to NetEase on Home tab -> previous NetEase detail stack is still intact!
       await app.go(FlowTab.home);
       await app.state.read(flowSourceProvider.notifier).select(FlowSource.music);
       await app.run(860);
       expect(FlowShell.isStacked(FlowTab.home, FlowSource.music), isTrue);
+
+      // Switch to Ximalaya Home -> open album detail -> test smooth intro expansion & AnchorDetailPage
+      await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
+      await app.run(860);
+      await t.tap(find.text(sampleSpokenAlbums.first.name).first);
+      await app.run(860);
+      expect(find.text('展开完整简介'), findsOneWidget);
+
+      app.forget();
+      await t.tap(find.text('展开完整简介'));
+      await app.run(700);
+      app.expectSmooth('expand long Ximalaya album introduction');
+      expect(find.text('收起简介'), findsOneWidget);
+
+      app.forget();
+      await t.tap(find.byKey(const ValueKey('detail-anchor-capsule')));
+      await app.run(860);
+      app.expectSmooth('open native AnchorDetailPage from album detail');
+      expect(find.textContaining('最新声音 (3)'), findsOneWidget);
 
       await app.close();
     },

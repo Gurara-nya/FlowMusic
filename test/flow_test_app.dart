@@ -157,7 +157,8 @@ const sampleSpokenTracks = <Track>[
     durationMs: 1860000,
     platform: MusicPlatformId.ximalaya,
     orderNo: 1,
-    intro: '<p>第一集节目简介：探索深空信号。</p><p>适合夜间收听。</p>',
+    headSkipSec: 18,
+    intro: '<p>第一集节目简介：探索深空信号。</p><p>[01:30] 信号捕捉实录</p><p>适合夜间收听。</p>',
   ),
   Track(
     id: 8002,
@@ -189,6 +190,20 @@ const sampleSpokenTracks = <Track>[
     isFree: false,
     isVipFree: true,
     isAuthorized: false,
+  ),
+];
+
+const sampleSpokenAnchors = <AnchorSummary>[
+  AnchorSummary(
+    uid: 81,
+    nickname: '有声剧场',
+    description:
+        '专注硬科幻与历史长篇多人有声剧制作。\n曾获年度最佳演播团队，累计出品多部现象级科幻广播剧与人文纪实节目。\n每周三、周六晚准时更新。',
+    followersCount: 685000,
+    tracksCount: 312,
+    albumsCount: 6,
+    isVerified: true,
+    anchorGrade: 13,
   ),
 ];
 
@@ -308,6 +323,13 @@ class FakeXimalayaClient extends XimalayaClient {
   ];
 
   @override
+  Future<List<PlaylistSummary>> fetchRankCluster(
+    String clusterCode, {
+    String categoryCode = 'all',
+    int limit = 24,
+  }) async => fetchToplists();
+
+  @override
   Future<List<String>> fetchHotSearchKeywords() async => const [
     '深空纪元',
     '历史漫谈',
@@ -323,6 +345,29 @@ class FakeXimalayaClient extends XimalayaClient {
   }) async => sampleSpokenAlbums;
 
   @override
+  Future<List<PlaylistSummary>> fetchSortedCategoryPlaylists({
+    String category = '全部',
+    int limit = 24,
+    int offset = 0,
+    int sort = 1,
+  }) async => sort == 2 ? sampleSpokenAlbums.reversed.toList() : sampleSpokenAlbums;
+
+  @override
+  Future<SearchSuggestBundle> fetchSearchSuggestions(String keyword) async =>
+      SearchSuggestBundle(
+        albums: [sampleSpokenAlbums.first],
+        keywords: ['${keyword.trim()}广播剧', '${keyword.trim()}全集'],
+      );
+
+  @override
+  Future<AnchorDetailData?> fetchAnchorDetail(int anchorUid) async =>
+      AnchorDetailData(
+        profile: sampleSpokenAnchors.first,
+        albums: sampleSpokenAlbums,
+        tracks: sampleSpokenTracks,
+      );
+
+  @override
   Future<SearchResultBundle> search(
     String keyword, {
     int limit = 30,
@@ -330,6 +375,7 @@ class FakeXimalayaClient extends XimalayaClient {
   }) async => SearchResultBundle(
     playlists: sampleSpokenAlbums,
     tracks: sampleSpokenTracks,
+    anchors: sampleSpokenAnchors,
     albums: [
       for (final a in sampleSpokenAlbums)
         AlbumRef(
@@ -382,8 +428,17 @@ class FakeXimalayaClient extends XimalayaClient {
     return CollectionDetailData(
       id: albumId,
       title: '深空纪元有声剧',
-      subtitle: '有声剧场 · 共 $total 集',
-      description: '多人精品科幻有声剧。',
+      subtitle: '有声剧场 · 共 $total 集 · 950万播放 · 连载中',
+      description:
+          '多人精品科幻有声剧，讲述人类文明第一次接收到来自半人马座深空电波后的星际远征与哲学抉择。\n全剧采用全景声电影级拟音与原创交响配乐制作，数十位配音演员联袂献声。',
+      outline: '第一卷：寂静岭监听站\n第二卷：深空舰队启航\n第三卷：群星归途',
+      produceTeam: '流光声音实验室 · 星海制片组',
+      playCount: 9500000,
+      subscribeCount: 128000,
+      isFinished: false,
+      tags: const ['科幻', '多人有声剧', '全景声'],
+      anchor: sampleSpokenAnchors.first,
+      relatedAlbums: [sampleSpokenAlbums.last],
       tracks: tracks,
       isAlbum: true,
       platform: MusicPlatformId.ximalaya,
@@ -448,6 +503,23 @@ class FakeXimalayaClient extends XimalayaClient {
       userName: '星空听友',
       likedCount: 256,
       timeText: '2026-12-27',
+      replyCount: 2,
+      replies: [
+        SongComment(
+          id: 9101,
+          content: '配乐和人声空间感绝了！',
+          userName: '红岸观察员',
+          likedCount: 42,
+          timeText: '2026-12-27',
+        ),
+        SongComment(
+          id: 9102,
+          content: '戴耳机听深空信号那段起鸡皮疙瘩。',
+          userName: '夜航船长',
+          likedCount: 19,
+          timeText: '2026-12-27',
+        ),
+      ],
     ),
   ];
 }

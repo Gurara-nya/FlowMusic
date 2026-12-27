@@ -17,6 +17,8 @@ import '../../design_system/fluid_artwork_background.dart';
 import '../../ui/ui.dart';
 import '../../widgets/plate.dart';
 import '../../widgets/track_menu.dart';
+import '../detail/anchor_detail_page.dart';
+import '../detail/collection_detail_page.dart';
 import '../explore/explore_page.dart';
 import '../library/login_sheet.dart';
 import 'karaoke_lyrics_view.dart';
@@ -201,7 +203,7 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
                   // The mask stops at the screen. The sleeve and the resting
                   // glass finish the last few pixels of the spring together.
                   final settle = SurfaceMotion.rebound(raw);
-                  final drift = -math.min(0.0, settle) * 92;
+                  final drift = -math.min(0.0, settle) * 106;
                   final resting = drift == 0 ? dock : dock.translate(0, drift);
                   _opened |= amount > 0;
                   final panel = _panelShare.value.clamp(0.0, 1.0);
@@ -406,7 +408,7 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
                       _place(
                         flight.cover,
                         Transform.scale(
-                          scale: 1 + math.max(0.0, settle) * .72,
+                          scale: 1 + math.max(0.0, settle) * .92,
                           child: _RecordHandle(
                             motion: _swipe,
                             sleeve: true,
@@ -630,6 +632,7 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
               key: const ValueKey('spoken-minus15'),
               label: '−15',
               tooltip: '快退 15 秒',
+              forward: false,
               ink: ink,
               onPressed: () =>
                   controller.seekRelative(const Duration(seconds: -15)),
@@ -682,6 +685,7 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
               key: const ValueKey('spoken-plus15'),
               label: '+15',
               tooltip: '快进 15 秒',
+              forward: true,
               ink: ink,
               onPressed: () =>
                   controller.seekRelative(const Duration(seconds: 15)),

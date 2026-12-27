@@ -428,5 +428,308 @@ void main() {
         'https://imagev2.xmcdn.com/storages/avatar/user.jpg',
       );
     });
+
+    test(
+      'upgrades legacy fdfs images, parses search suggest, user anchors, track simple draft, mpay/ca fallbacks and nested replies',
+      () async {
+        expect(
+          normalizeXimalayaImage(
+            'http://fdfs.xmcdn.com/group84/M08/40/E1/wKg5JF9a59S_mobile_small.jpg',
+          ),
+          'https://imagev2.xmcdn.com/group84/M08/40/E1/wKg5JF9a59S.jpg',
+        );
+        expect(
+          resizePlatformImage(
+            'http://fdfs.xmcdn.com/group84/M08/40/E1/wKg5JF9a59S_mobile_small.jpg',
+            512,
+            platform: MusicPlatformId.ximalaya,
+          ),
+          'https://imagev2.xmcdn.com/group84/M08/40/E1/wKg5JF9a59S.jpg!op_type=3&columns=512&rows=512',
+        );
+
+        final ep = _rc4Base64(
+          'sigMpay-buyMpay-tokMpay-1700001234',
+          'xkt3a41psizxrh9l',
+        );
+
+        final mock = _MockXimalayaHttp((req) async {
+          final path = req.url.path;
+          if (path == '/revision/time') {
+            return http.Response('1700000000000', 200);
+          }
+          if (path == '/suggest') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'albumResultList': [
+                    {
+                      'id': 40121646,
+                      'keyword': '<em>三体</em>全本有声书',
+                      'category': '有声图书',
+                      'imgPath':
+                          'http://fdfs.xmcdn.com/group84/demo_mobile_small.jpg',
+                    },
+                  ],
+                  'queryResultList': [
+                    {'keyword': '<em>三体</em>广播剧'},
+                    {'keyword': '三体2黑暗森林'},
+                  ],
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/front/v1') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'album': {'docs': const []},
+                  'track': {'docs': const []},
+                  'user': {
+                    'docs': [
+                      {
+                        'uid': 41855339,
+                        'nickname': '故事FM',
+                        'smallPic': '//imagev2.xmcdn.com/group54/avatar.jpg',
+                        'personDescribe': '亲历者自述真实故事',
+                        'followers_counts': 338837,
+                        'tracks_counts': 1063,
+                        'isVerified': true,
+                        'anchorGrade': 12,
+                      },
+                    ],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/revision/track/simple') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'trackInfo': {
+                      'trackId': 2001,
+                      'richIntro': '<p>01:15 嘉宾开场白</p><ul><li>核心线索回顾</li></ul>',
+                      'draft': '<p>这里是本期节目的完整文字文稿。</p>',
+                    },
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.startsWith('/mobile-playpage/track/v3/baseInfo/')) {
+            // Empty playUrlList to exercise Stage 2 (mpay) & Stage 3 (CA) fallbacks!
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 0,
+                  'trackInfo': {
+                    'trackId': int.parse(req.url.queryParameters['trackId']!),
+                    'duration': 900,
+                    'isPaid': false,
+                    'isFree': true,
+                    'playUrlList': const [],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path.startsWith('/mobile/track/pay/2001/')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 0,
+                  'domain': 'https://audiopay.cos.tx.xmcdn.com',
+                  'fileId': '1*2*3',
+                  'seed': 1024,
+                  'ep': ep,
+                  'duration': 900,
+                  'totalLength': 14400000,
+                  'isAuthorized': true,
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/mobile/v1/track/ca/playpage/2002') {
+            const rawWithEsi =
+                '{"ret":0,"otherInfo":<esi:include src="/esi/test"/>,'
+                '"trackInfo":{"playPathAacv164":"http://aod.cos.tx.xmcdn.com/storages/ca64.m4a","playPathAacv164Size":7200000}}';
+            return http.Response.bytes(utf8.encode(rawWithEsi), 200);
+          }
+          if (path == '/revision/user/basic') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'uid': 41855339,
+                    'nickName': '故事FM',
+                    'personalSignature': '亲历者自述真实经历',
+                    'fansCount': 338837,
+                    'tracksCount': 1063,
+                    'albumsCount': 8,
+                    'anchorGrade': 12,
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/revision/user/pub') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'albumList': [
+                      {
+                        'id': 7878702,
+                        'title': '故事FM主节目',
+                        'trackCount': 997,
+                        'playCount': 69361932,
+                        'isFinished': 1,
+                      },
+                    ],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/revision/user/track') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'trackList': [
+                      {
+                        'trackId': 104401,
+                        'title': '最新一期故事',
+                        'albumId': 7878702,
+                        'albumTitle': '故事FM主节目',
+                        'durationAsString': '1:05:10',
+                        'playCount': 6632,
+                      },
+                    ],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/revision/comment/queryComments') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'comments': [
+                      {
+                        'id': 77,
+                        'content': '主评论内容',
+                        'nickname': '听众甲',
+                        'likes': 88,
+                        'replyCount': 1,
+                        'replies': [
+                          {
+                            'id': 7701,
+                            'content': '神评二级回复',
+                            'nickname': '听众乙',
+                            'likes': 12,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        });
+
+        final client = XimalayaClient(httpClient: mock);
+        final suggest = await client.fetchSearchSuggestions('三体');
+        expect(suggest.albums.single.name, '三体全本有声书');
+        expect(
+          suggest.albums.single.coverUrl,
+          'https://imagev2.xmcdn.com/group84/demo.jpg',
+        );
+        expect(suggest.keywords, ['三体广播剧', '三体2黑暗森林']);
+
+        final searchUsers = await client.search('故事FM');
+        expect(searchUsers.anchors.single.nickname, '故事FM');
+        expect(searchUsers.anchors.single.followersCount, 338837);
+
+        const t2001 = Track(
+          id: 2001,
+          name: '测试Mpay与文稿',
+          artists: [ArtistRef(id: 41855339, name: '故事FM')],
+          album: AlbumRef(
+            id: 7878702,
+            name: '故事FM',
+            platform: MusicPlatformId.ximalaya,
+          ),
+          durationMs: 900000,
+          platform: MusicPlatformId.ximalaya,
+          albumIntro: '这是父专辑简介，不应遮蔽单集文稿',
+        );
+        final richLyrics = await client.fetchLyrics(t2001);
+        expect(
+          richLyrics.lines.map((e) => e.text),
+          containsAll([
+            '01:15 嘉宾开场白',
+            '• 核心线索回顾',
+            '── 节目文稿 ──',
+            '这里是本期节目的完整文字文稿。',
+          ]),
+        );
+
+        final mpayStream = await client.resolveStream(
+          t2001,
+          preferredQuality: AudioQualityLevel.exhigh,
+        );
+        expect(mpayStream?.url, contains('audiopay.cos.tx.xmcdn.com'));
+        expect(mpayStream?.url, contains('sign=sigMpay'));
+
+        const t2002 = Track(
+          id: 2002,
+          name: '测试CA兜底',
+          artists: [ArtistRef(id: 41855339, name: '故事FM')],
+          album: AlbumRef(
+            id: 7878702,
+            name: '故事FM',
+            platform: MusicPlatformId.ximalaya,
+          ),
+          durationMs: 900000,
+          platform: MusicPlatformId.ximalaya,
+        );
+        final caStream = await client.resolveStream(
+          t2002,
+          preferredQuality: AudioQualityLevel.higher,
+        );
+        expect(
+          caStream?.url,
+          'https://aod.cos.tx.xmcdn.com/storages/ca64.m4a',
+        );
+
+        final anchorDetail = await client.fetchAnchorDetail(41855339);
+        expect(anchorDetail, isNotNull);
+        expect(anchorDetail!.profile.nickname, '故事FM');
+        expect(anchorDetail.albums.single.isFinished, isFalse);
+        expect(anchorDetail.tracks.single.durationMs, (3600 + 300 + 10) * 1000);
+
+        final nestedComments = await client.fetchHotComments(2001);
+        expect(nestedComments.single.replies.single.content, '神评二级回复');
+      },
+    );
   });
 }

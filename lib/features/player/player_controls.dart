@@ -207,7 +207,7 @@ class _RecordSwipe extends SpringValue {
     : super(
         vsync: vsync,
         value: 0,
-        spring: const SpringSpec(132, .78),
+        spring: const SpringSpec(176, .68),
         epsilon: .05,
       );
 
@@ -765,49 +765,95 @@ class _TransportGlowIcon extends StatelessWidget {
   }
 }
 
-class _SpokenSeekButton extends StatelessWidget {
+class _SpokenSeekButton extends StatefulWidget {
   const _SpokenSeekButton({
     super.key,
     required this.label,
     required this.tooltip,
     required this.onPressed,
+    this.forward = true,
     this.ink = const Color(0xffffffff),
   });
 
   final String label;
   final String tooltip;
   final VoidCallback onPressed;
+  final bool forward;
   final Color ink;
+
+  @override
+  State<_SpokenSeekButton> createState() => _SpokenSeekButtonState();
+}
+
+class _SpokenSeekButtonState extends State<_SpokenSeekButton>
+    with SingleTickerProviderStateMixin {
+  late final SpringValue _kick = SpringValue(
+    vsync: this,
+    value: 0.0,
+    spring: Springs.lively,
+    epsilon: 0.0015,
+  );
+
+  @override
+  void dispose() {
+    _kick.dispose();
+    super.dispose();
+  }
+
+  void _trigger() {
+    HapticFeedback.selectionClick();
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      final dir = widget.forward ? 1.0 : -1.0;
+      _kick.settle(
+        0.0,
+        velocity: (_kick.velocity + dir * 6.8).clamp(-14.0, 14.0),
+      );
+    }
+    widget.onPressed();
+  }
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: tooltip,
+      label: widget.tooltip,
       child: Tooltip(
-        message: tooltip,
+        message: widget.tooltip,
         child: ElasticPress(
-          maxGrowth: 8,
+          maxGrowth: 9,
           child: ElasticHover(
             child: PressSurface(
               fill: const Color(0x00000000),
               shape: AppShape.circle,
-              inkColor: ink.withValues(alpha: .22),
-              onPressed: () {
-                HapticFeedback.selectionClick();
-                onPressed();
-              },
+              inkColor: widget.ink.withValues(alpha: .22),
+              onPressed: _trigger,
               child: SizedBox.square(
                 dimension: 42,
-                child: Center(
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      color: ink.withValues(alpha: .88),
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.3,
-                      fontFeatures: const [ui.FontFeature.tabularFigures()],
+                child: AnimatedBuilder(
+                  animation: _kick,
+                  builder: (context, child) {
+                    final impulse = _kick.value.clamp(-0.42, 0.42);
+                    return Transform.translate(
+                      offset: Offset(impulse * 7.0, 0),
+                      child: Transform.rotate(
+                        angle: impulse * 0.42,
+                        child: Transform.scale(
+                          scale: 1.0 + impulse.abs() * 0.22,
+                          child: child,
+                        ),
+                      ),
+                    );
+                  },
+                  child: Center(
+                    child: Text(
+                      widget.label,
+                      style: TextStyle(
+                        color: widget.ink.withValues(alpha: .88),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -.3,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                 ),
@@ -865,6 +911,12 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
         ? _normalizedSpokenQuality(rawQuality)
         : rawQuality;
 
+    final sleepSuffix = playback.sleepStopAfterCurrent
+        ? ' · 播完停'
+        : (playback.sleepRemainingMinutes != null
+              ? ' · ${playback.sleepRemainingMinutes}m'
+              : '');
+
     final String fullLabel;
     final String badge;
     if (spoken) {
@@ -876,16 +928,20 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
             AudioQualityLevel.higher => '较高 64k',
             _ => '高清 128k',
           };
-      fullLabel = '$qText · $rateLabel';
-      badge = compact ? rateLabel : fullLabel;
+      fullLabel = '$qText · $rateLabel$sleepSuffix';
+      badge = compact
+          ? '$rateLabel$sleepSuffix'
+          : (playback.hasSleepTimer ? '$rateLabel$sleepSuffix' : fullLabel);
     } else {
-      fullLabel =
+      final baseLabel =
           playback.streamInfo?.badgeText ??
           (currentQuality == AudioQualityLevel.hires
               ? 'Hi-Res'
               : '${currentQuality.label} ${currentQuality.badge}');
-      badge = compact && currentQuality != AudioQualityLevel.hires
-          ? currentQuality.badge
+      fullLabel = '$baseLabel$sleepSuffix';
+      badge = (compact && currentQuality != AudioQualityLevel.hires) ||
+              playback.hasSleepTimer
+          ? '${currentQuality.badge}$sleepSuffix'
           : fullLabel;
     }
 
@@ -905,9 +961,10 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
               tintOverride: const Color(0x38202028),
               child: SpringSize(
                 axis: Axis.horizontal,
-                alignment: Alignment.centerRight,
+                alignment: Alignment.center,
                 child: ChangingText(
                   badge,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: Color(0xFFFFFFFF),
                     fontSize: 11.5,
@@ -920,29 +977,47 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
         ),
       ),
       popupBuilder: (_) => PopupMenu(
-        items: spoken
-            ? [
-                for (final (q, label, br) in _spokenQualities)
-                  PopupMenuItem(
-                    label: '音质 · $label ($br)',
-                    checked: q == currentQuality,
-                    onPressed: () => controller.switchQuality(q),
-                  ),
-                for (final r in spokenPlaybackRates)
-                  PopupMenuItem(
-                    label: '倍速 · ${_formatRate(r)}',
-                    checked: (r - playback.playbackRate).abs() < 0.01,
-                    onPressed: () => controller.setPlaybackRate(r),
-                  ),
-              ]
-            : [
-                for (final q in AudioQualityLevel.values.reversed)
-                  PopupMenuItem(
-                    label: '${q.label} · ${q.badge}',
-                    checked: q == currentQuality,
-                    onPressed: () => controller.switchQuality(q),
-                  ),
-              ],
+        items: [
+          if (spoken) ...[
+            for (final (q, label, br) in _spokenQualities)
+              PopupMenuItem(
+                label: '音质 · $label ($br)',
+                checked: q == currentQuality,
+                onPressed: () => controller.switchQuality(q),
+              ),
+            for (final r in spokenPlaybackRates)
+              PopupMenuItem(
+                label: '倍速 · ${_formatRate(r)}',
+                checked: (r - playback.playbackRate).abs() < 0.01,
+                onPressed: () => controller.setPlaybackRate(r),
+              ),
+          ] else ...[
+            for (final q in AudioQualityLevel.values.reversed)
+              PopupMenuItem(
+                label: '${q.label} · ${q.badge}',
+                checked: q == currentQuality,
+                onPressed: () => controller.switchQuality(q),
+              ),
+          ],
+          if (playback.hasSleepTimer)
+            PopupMenuItem(
+              label: '睡眠 · 关闭定时',
+              onPressed: () => controller.setSleepTimer(),
+            ),
+          PopupMenuItem(
+            label: spoken ? '睡眠 · 播完本集暂停' : '睡眠 · 播完当前暂停',
+            checked: playback.sleepStopAfterCurrent,
+            onPressed: () => controller.setSleepTimer(stopAfterCurrent: true),
+          ),
+          for (final mins in const [15, 30, 45, 60])
+            PopupMenuItem(
+              label: '睡眠 · $mins 分钟',
+              checked:
+                  !playback.sleepStopAfterCurrent &&
+                  playback.sleepRemainingMinutes == mins,
+              onPressed: () => controller.setSleepTimer(minutes: mins),
+            ),
+        ],
       ),
     );
   }

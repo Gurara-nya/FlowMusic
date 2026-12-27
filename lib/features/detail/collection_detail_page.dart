@@ -14,8 +14,11 @@ import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
 import '../../design_system/artwork_palette.dart';
 import '../../ui/ui.dart';
+import '../../widgets/expandable_text_card.dart';
+import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/track_menu.dart';
 import '../library/library_page.dart';
+import 'anchor_detail_page.dart';
 
 /// Cover-tinted collection with in-place track search, ascending/descending
 /// episode pagination for large spoken albums, and pull-down return.
@@ -86,6 +89,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
   String? _error;
   ArtworkColors _palette = ArtworkColors.fallback;
   String _filterQuery = '';
+  bool _animateAppendedRows = false;
   final _revealed = <int>{};
   final _tracks = PullDownController();
   final _information = PullDownController();
@@ -155,6 +159,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     setState(() {
       _loading = true;
       _loadingMore = false;
+      _animateAppendedRows = false;
       _ascending = asc;
       _activeRangeStartPage = startPage;
       _nextAppendPage = startPage + 1;
@@ -177,9 +182,13 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
             : await provider.fetchPlaylistDetail(widget.playlistId!);
       }
       if (!mounted || request != _request) return;
+      for (final t in loaded.tracks) {
+        _revealed.add(t.id);
+      }
       setState(() {
         _detail = loaded;
         _loading = false;
+        _animateAppendedRows = true;
       });
       _extractPalette(_sleeve);
     } catch (e) {
@@ -406,7 +415,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
 
     return Scaffold(
       title: displayDetail.title,
-      isLoading: _loading || _loadingMore,
+      isLoading: (_loading && detail != null) || _loadingMore,
       searchInBar: true,
       searchState: AppBarSearchState(
         onSearch: (q) => setState(() => _filterQuery = q),
@@ -446,26 +455,29 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              // Cover-hue ambient top wash
+              // Cover-hue ambient top wash isolated in its own paint layer
               IgnorePointer(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 460),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: const [0.0, 0.45, 1.0],
-                      colors: [
-                        _palette.primary.withValues(
-                          alpha: isDark ? 0.16 : 0.10,
-                        ),
-                        _palette.secondary.withValues(
-                          alpha: isDark ? 0.07 : 0.04,
-                        ),
-                        SurfaceLevel.page
-                            .colorOf(colorScheme)
-                            .withValues(alpha: 0.0),
-                      ],
+                child: RepaintBoundary(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 420),
+                    curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [0.0, 0.45, 1.0],
+                        colors: [
+                          _palette.primary.withValues(
+                            alpha: isDark ? 0.16 : 0.10,
+                          ),
+                          _palette.secondary.withValues(
+                            alpha: isDark ? 0.07 : 0.04,
+                          ),
+                          SurfaceLevel.page
+                              .colorOf(colorScheme)
+                              .withValues(alpha: 0.0),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -544,47 +556,64 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
             listPad,
             0,
             listPad,
-            canLoadMore ? 12 : bottomPad,
+            (canLoadMore || detail.relatedAlbums.isNotEmpty) ? 12 : bottomPad,
           ),
           sliver: SuperSliverList(
             extentEstimation: (index, _) => 62.0,
             delegate: SliverChildBuilderDelegate((context, index) {
               final track = tracks[index];
               final prog = progress?.trackOf(track.id);
+              final isFreshAppend =
+                  _animateAppendedRows && _revealed.add(track.id);
+              final row = _DetailTrackRow(
+                index: index,
+                track: track,
+                isCurrent: playback.currentTrack == track,
+                isLiked: playback.isLiked(track),
+                progress: prog,
+                onLike: () => controller.toggleLike(track),
+                onPlay: () {
+                  final position = identical(tracks, detail.tracks)
+                      ? index
+                      : detail.tracks.indexOf(track);
+                  if (position >= 0) {
+                    controller.selectTrack(
+                      detail.tracks,
+                      position,
+                      albumContinuation: _continuationFor(detail),
+                    );
+                  }
+                },
+              );
+              if (!isFreshAppend) {
+                return KeyedSubtree(
+                  key: ValueKey((track.platform, track.id, index)),
+                  child: row,
+                );
+              }
               return SpringBuilder(
                 key: ValueKey((track.platform, track.id, index)),
-                from: _revealed.add(track.id) ? 0 : 1,
+                from: 0,
                 value: 1,
                 spring: Springs.fade,
-                builder: (context, opacity, child) =>
-                    Opacity(opacity: opacity.clamp(0.0, 1.0), child: child),
-                child: _DetailTrackRow(
-                  index: index,
-                  track: track,
-                  isCurrent: playback.currentTrack == track,
-                  isLiked: playback.isLiked(track),
-                  progress: prog,
-                  onLike: () => controller.toggleLike(track),
-                  onPlay: () {
-                    final position = identical(tracks, detail.tracks)
-                        ? index
-                        : detail.tracks.indexOf(track);
-                    if (position >= 0) {
-                      controller.selectTrack(
-                        detail.tracks,
-                        position,
-                        albumContinuation: _continuationFor(detail),
-                      );
-                    }
-                  },
-                ),
+                builder: (context, opacity, child) {
+                  final clamped = opacity.clamp(0.0, 1.0);
+                  if (clamped >= 0.999) return child!;
+                  return Opacity(opacity: clamped, child: child);
+                },
+                child: row,
               );
             }, childCount: tracks.length),
           ),
         ),
         if (canLoadMore)
           SliverPadding(
-            padding: EdgeInsets.fromLTRB(listPad, 4, listPad, bottomPad),
+            padding: EdgeInsets.fromLTRB(
+              listPad,
+              4,
+              listPad,
+              detail.relatedAlbums.isNotEmpty ? 18 : bottomPad,
+            ),
             sliver: SliverToBoxAdapter(
               child: Center(
                 child: _loadingMore
@@ -601,6 +630,26 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
               ),
             ),
           ),
+        if (detail.relatedAlbums.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(listPad, 8, listPad, 10),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '主播其他专辑',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.only(bottom: bottomPad),
+            sliver: SliverToBoxAdapter(
+              child: PlaylistShelf(
+                items: detail.relatedAlbums,
+                inset: listPad,
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -609,7 +658,6 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     BuildContext context,
     CollectionDetailData detail,
   ) {
-    final cs = context.colorScheme;
     final total = detail.effectiveTotalCount;
     // Group range pills by 90 episodes (3 pages of 30) or 30 episodes if <= 240
     final pagesPerRange = total > 300 ? 3 : 1;
@@ -662,29 +710,17 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                   final to = math.max(1, total - (idx + 1) * chunkSize + 1);
                   label = '$from-$to';
                 }
-                return PressSurface(
-                  fill: selected
-                      ? cs.primary
-                      : SurfaceLevel.card.colorOf(cs),
-                  shape: AppShape.full,
+                return SpringChoicePill(
+                  key: ValueKey('xm-range-$startPage'),
+                  label: label,
+                  compact: true,
+                  selected: selected,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 6,
+                  ),
                   onPressed: () =>
                       _loadData(startPage: startPage, ascending: _ascending),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 13,
-                      vertical: 6,
-                    ),
-                    child: Center(
-                      child: Text(
-                        label,
-                        style: AppTextStyle.caption1
-                            .of(context, emphasized: true)
-                            .copyWith(
-                              color: selected ? cs.onPrimary : cs.onSurface,
-                            ),
-                      ),
-                    ),
-                  ),
                 );
               },
             ),
@@ -802,16 +838,98 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
               .of(context)
               .copyWith(color: colorScheme.onSurfaceVariant),
         ),
-        if (detail.description != null && detail.description!.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text(
-            detail.description!,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+        if (detail.anchor != null && detail.anchor!.uid > 0) ...[
+          const SizedBox(height: 10),
+          LiftedPress(
+            child: PressSurface(
+              key: const ValueKey('detail-anchor-capsule'),
+              fill: SurfaceLevel.card.colorOf(colorScheme),
+              shape: AppShape.full,
+              onPressed: () => AnchorDetailPage.open(context, detail.anchor!),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(5, 4, 11, 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ClipOval(
+                      child: detail.anchor!.resizedAvatar(256) != null
+                          ? MusicArtwork.network(
+                              detail.anchor!.resizedAvatar(256)!,
+                              width: 24,
+                              height: 24,
+                            )
+                          : ColoredBox(
+                              color: colorScheme.primary.withValues(
+                                alpha: 0.16,
+                              ),
+                              child: SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: Center(
+                                  child: GlyphIcon(
+                                    MusicGlyphs.user,
+                                    size: 13,
+                                    color: colorScheme.primary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                    ),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        detail.anchor!.followersCount > 0
+                            ? '${detail.anchor!.nickname} · ${formatCompactCount(detail.anchor!.followersCount)}粉丝'
+                            : detail.anchor!.nickname,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption1.of(
+                          context,
+                          emphasized: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    GlyphIcon(
+                      AppGlyphs.chevronForward,
+                      size: 13,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+        if (detail.tags.isNotEmpty ||
+            (detail.updateDate != null && detail.updateDate!.isNotEmpty) ||
+            detail.subscribeCount >= 1000) ...[
+          const SizedBox(height: 9),
+          Wrap(
+            alignment: mobile ? WrapAlignment.center : WrapAlignment.start,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (detail.subscribeCount >= 1000)
+                _MetaBadgeChip(
+                  label: '${formatCompactCount(detail.subscribeCount)}订阅',
+                ),
+              if (detail.updateDate != null && detail.updateDate!.isNotEmpty)
+                _MetaBadgeChip(label: '更新 ${detail.updateDate}'),
+              for (final tag in detail.tags.take(5)) _MetaBadgeChip(label: tag),
+            ],
+          ),
+        ],
+        if (_fullAlbumIntro(detail) case final fullIntro?
+            when fullIntro.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          ExpandableTextSection(
+            key: ValueKey(('album-intro', detail.id)),
+            text: fullIntro,
+            collapsedMaxLines: 2,
             textAlign: mobile ? TextAlign.center : TextAlign.start,
-            style: AppTextStyle.caption1
-                .of(context)
-                .copyWith(color: colorScheme.onSurfaceVariant),
+            expandLabel: '展开完整简介',
+            collapseLabel: '收起简介',
           ),
         ],
         const SizedBox(height: 16),
@@ -902,6 +1020,48 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
         const SizedBox(width: 26),
         Expanded(child: metaColumn),
       ],
+    );
+  }
+
+  static String? _fullAlbumIntro(CollectionDetailData detail) {
+    final parts = <String>[
+      if (detail.sellingPoint != null &&
+          detail.sellingPoint!.isNotEmpty &&
+          detail.sellingPoint != detail.description)
+        '【推荐语】${detail.sellingPoint!}',
+      if (detail.description != null && detail.description!.isNotEmpty)
+        detail.description!,
+      if (detail.outline != null && detail.outline!.isNotEmpty)
+        '【故事大纲】\n${detail.outline!}',
+      if (detail.produceTeam != null && detail.produceTeam!.isNotEmpty)
+        '【制作团队】${detail.produceTeam!}',
+    ];
+    if (parts.isEmpty) return null;
+    return parts.join('\n\n');
+  }
+}
+
+class _MetaBadgeChip extends StatelessWidget {
+  const _MetaBadgeChip({required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: cs.primary.withValues(alpha: 0.10),
+        shape: AppShape.full,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+        child: Text(
+          label,
+          style: AppTextStyle.caption2
+              .of(context, emphasized: true)
+              .copyWith(color: cs.primary),
+        ),
+      ),
     );
   }
 }
