@@ -2,7 +2,7 @@
 
 流光音乐是一个基于 Flutter 与 [prism_ui](https://github.com/chen08209/prism_ui) 的非官方客户端。顶部切换「网易云」与「喜马拉雅」，首页、探索和音乐库各自保留浏览位置。网易云使用原生播放页和逐字歌词，喜马拉雅使用内置的官方网页播放器。
 
-[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.0/FlowMusic-1.7.0-12-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.0/FlowMusic-1.7.0-12-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.0/SHA256.txt)
+[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.1/FlowMusic-1.7.1-13-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.1/FlowMusic-1.7.1-13-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.1/SHA256.txt)
 
 <p align="center"><img src="design/flow-v7/home.png" width="30%" alt="推荐与播放条"> <img src="design/flow-v7/lyrics.png" width="30%" alt="逐字歌词"> <img src="design/flow-v7/spoken.png" width="30%" alt="喜马拉雅入口"></p>
 
@@ -10,7 +10,7 @@
 
 ## 安装和使用
 
-- Android 7.0 及以上安装 APK。本次沿用早期版本的本地调试签名以支持原机覆盖安装。APK 使用 Release 模式构建。自行编译的签名可能不同。
+- Android 7.0 及以上安装 APK。部分 Android 7 设备的系统证书库缺少 GitHub 所需的信任根。如果旧版检查更新失败，请从发布页下载一次 **1.7.1** 或更高版本的 APK 覆盖安装。本次沿用早期版本的本地调试签名以支持原机覆盖安装。APK 使用 Release 模式构建。自行编译的签名可能不同。
 - Windows x64 解压到可写目录，启动 `flowmusic.exe`，保留同目录的 DLL 与 data 文件夹。喜马拉雅需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。
 - 点右上角放大镜搜索，点旁边的刷新按钮重载当前页。歌单和专辑封面上的星标会将其收藏到本机。长按歌曲或单击鼠标右键可选下一首播放、入队、喜欢和复制歌名。
 - 喜马拉雅登录请选「喜马拉雅 → 扫码登录」。在 `passport.ximalaya.com` 用喜马拉雅 App 扫码并在手机确认。二维码过期可点右上角刷新。收起可保留网页，关闭会结束网页播放。打开公开专辑或单集后，点地址旁的爱心即可在本机收藏。会员权益、订阅和播放器能力由官网决定。
@@ -81,7 +81,7 @@ flutter test test/cadence_and_geometry_test.dart test/dock_contour_test.dart tes
 
 # 双来源、网页边界、更新与播放队列
 flutter test test/spoken_navigation_test.dart test/spoken_library_test.dart test/ximalaya_web_test.dart
-flutter test test/software_update_test.dart test/update_ui_test.dart test/saved_collections_test.dart test/queue_actions_test.dart
+flutter test test/software_update_test.dart test/update_transport_test.dart test/update_ui_test.dart test/saved_collections_test.dart test/queue_actions_test.dart
 
 # Windows 上的 Android 刷新率单元测试
 Push-Location android

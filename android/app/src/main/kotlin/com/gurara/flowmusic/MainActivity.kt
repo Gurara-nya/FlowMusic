@@ -1,6 +1,7 @@
 package com.gurara.flowmusic
 
 import com.ryanheise.audioservice.AudioServiceActivity
+import android.os.Build
 import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -16,7 +17,13 @@ class MainActivity : AudioServiceActivity() {
         updates = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.gurara.flowmusic/updates")
         updates?.setMethodCallHandler { call, result ->
             val path = call.arguments as? String
-            if (call.method != "openInstaller" || path == null) {
+            if (call.method == "legacyUpdateRoot") {
+                // Some Android 7 images predate the ISRG Root X1 trust anchor.
+                val root = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.N_MR1) {
+                    resources.openRawResource(R.raw.flow_isrg_root_x1).use { it.readBytes() }
+                } else null
+                result.success(root)
+            } else if (call.method != "openInstaller" || path == null) {
                 result.notImplemented()
             } else {
                 thread(name = "Check downloaded release") {

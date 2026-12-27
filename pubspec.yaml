@@ -1,7 +1,7 @@
 name: flowmusic
 description: "流光音乐 FlowMusic — 跨平台光学液态玻璃与流光逐字歌词音乐客户端"
 publish_to: 'none'
-version: 1.7.0+12
+version: 1.7.1+13
 
 environment:
   sdk: ^3.14.0

@@ -38,3 +38,8 @@ distributed as part of this source tree.
 
 The app does not bundle recordings. Music, artwork, lyrics and service
 names remain subject to their respective rightsholders and service terms.
+
+The Android 7 update transport includes the public Internet Security
+Research Group root certificate ISRG Root X1 from Let's Encrypt.
+https://letsencrypt.org/certificates/
+https://letsencrypt.org/certs/isrgrootx1.pem

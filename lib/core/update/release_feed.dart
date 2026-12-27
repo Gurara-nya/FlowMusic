@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:pub_semver/pub_semver.dart';
 
+import 'update_transport.dart';
+
 enum UpdateTarget {
   android('Android.apk'),
   windows('Windows-x64.zip'),
@@ -115,7 +117,7 @@ class FlowRelease {
 
 final releaseFeedProvider = Provider<ReleaseFeed>(
   (ref) => ReleaseFeed(
-    current: appBuildName ?? '1.7.0',
+    current: appBuildName ?? '1.7.1',
     target: UpdateTarget.current,
   ),
 );
@@ -125,7 +127,7 @@ class ReleaseFeed {
     required this.current,
     required this.target,
     this.temp = getTemporaryDirectory,
-    this.client = http.Client.new,
+    this.client = createReleaseClient,
   });
   final String current;
   final UpdateTarget target;

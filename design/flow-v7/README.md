@@ -35,6 +35,14 @@
 - [PlaybackTimeline](../../lib/core/player/playback_timeline.dart) 驱动播放时间与歌词。缩小、展开和拖动使用同一份播放状态。播放条圆角按外轮廓减实际内边距计算。高刷新率由 Android 根据显示模式、省电和前台状态决定。
 - [致谢与许可](../../NOTICE) 记录了 FlClash、prism_ui、PaperBase、audio_service 和网页组件的来源。
 
+## Android 7 上的更新连接
+
+1.7.1 补充了部分 Android 7 系统信任库缺少的 ISRG Root X1。只在 API 24 和 25 上由更新模块将公开证书加入独立的 TLS 上下文。保留系统信任链、域名、有效期和签名验证，不改设备设置。音乐请求与网页登录仍使用原有连接。
+
+证书取自 [Let’s Encrypt 的 ISRG Root X1](https://letsencrypt.org/certs/isrgrootx1.pem)，与 Mozilla 信任库中的 DER 数据逐字节核对。摘要见 [更新连接测试](../../test/update_transport_test.dart)。证书变更或过期时应按公开证书源重新核对，不应跳过 TLS 校验。
+
+在隔离的 Android 7.0 模拟器中，使用较低构建号的内部客户端验证了检查更新、下载 GitHub Release、核对文件、打开系统安装确认以及覆盖安装。系统中的安装文件与公开包 SHA-256 完全一致。未安装此修复的旧版若无法连接 GitHub，需要从发布页手动下载一次新版。
+
 ## 发布和验证
 
 检查稳定版使用公开的 [GitHub Releases](https://github.com/Gurara-nya/FlowMusic/releases)。首帧完成后至少等待 3 秒再检查，每 12 小时最多提醒一次，可关闭。请求超时、接口限流或丢失资产摘要时尝试同仓库的版本清单。检查过程不会自动下载安装包。
@@ -51,11 +59,11 @@ flutter build apk --release
 flutter build windows --release
 ```
 
-将 APK 与包含整个 Release 目录内容的 ZIP 放入独立输出目录。ZIP 的根目录需要有 `flowmusic.exe`。例如 1.7.0+12 使用以下命名。
+将 APK 与包含整个 Release 目录内容的 ZIP 放入独立输出目录。ZIP 的根目录需要有 `flowmusic.exe`。例如 1.7.1+13 使用以下命名。
 
 ```text
-FlowMusic-1.7.0-12-Android.apk
-FlowMusic-1.7.0-12-Windows-x64.zip
+FlowMusic-1.7.1-13-Android.apk
+FlowMusic-1.7.1-13-Windows-x64.zip
 ```
 
 准备 UTF-8 更新说明文件，然后生成与客户端解析格式相同的版本清单，再生成校验值。
@@ -68,6 +76,6 @@ Get-ChildItem -LiteralPath dist -File |
   Set-Content -LiteralPath dist/SHA256.txt -Encoding ascii
 ```
 
-在同名版本标签（如 `v1.7.0`）的正式 Release 中一起上传两个包、`FlowMusic-update.json` 和 `SHA256.txt`。再次下载核对文件长度和 SHA-256。更新检查依赖 GitHub 与仓库权限的安全性。
+在同名版本标签（如 `v1.7.1`）的正式 Release 中一起上传两个包、`FlowMusic-update.json` 和 `SHA256.txt`。再次下载核对文件长度和 SHA-256。更新检查依赖 GitHub 与仓库权限的安全性。
 
 Android 会额外检查包名、签名和构建号，交由系统界面确认安装。为了让旧测试版可覆盖升级，本次使用原有本机调试证书签署 Release APK。私钥不在仓库内。Windows 便携版先在临时目录校验和解压，再由已安装应用附带的脚本替换程序文件。文件被占用时尝试回滚并重启。
