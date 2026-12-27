@@ -1,0 +1,13 @@
+<resources>
+    <dimen name="widget_cover_size">44dp</dimen>
+    <dimen name="widget_inset">8dp</dimen>
+    <dimen name="widget_corner">26dp</dimen>
+    <string name="widget_name">流光音乐 · 正在播放</string>
+    <string name="widget_description">查看当前歌曲，在桌面播放、暂停或切换歌曲</string>
+    <string name="widget_idle">流光音乐</string>
+    <string name="widget_open">轻触打开播放器</string>
+    <string name="widget_next">下一首</string>
+    <string name="widget_prev">上一首</string>
+    <string name="widget_play">播放</string>
+    <string name="widget_pause">暂停</string>
+</resources>

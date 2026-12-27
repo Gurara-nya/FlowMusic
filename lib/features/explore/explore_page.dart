@@ -47,47 +47,54 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
 
   String _selectedCategory = '全部';
   String _activeQuery = '';
+  int _queryToken = 0;
+  String? _displayedQuery;
   bool _isSearching = false;
   String? _searchError;
   SearchResultBundle _searchResult = const SearchResultBundle();
   _SearchKind _searchKind = _SearchKind.songs;
   Timer? _debounce;
 
-  void _onSearchQueryChanged(String raw) {
+  void _onSearchQueryChanged(String raw, {bool immediately = false}) {
     _debounce?.cancel();
+    final token = ++_queryToken;
     final q = raw.trim();
-    if (q.isEmpty) {
-      setState(() {
-        _activeQuery = '';
-        _isSearching = false;
-        _searchError = null;
-        _searchResult = const SearchResultBundle();
-      });
-      return;
-    }
-
     setState(() {
       _activeQuery = q;
-      _isSearching = true;
       _searchError = null;
-    });
-
-    _debounce = Timer(const Duration(milliseconds: 360), () async {
-      try {
-        final res = await ref.read(neteaseClientProvider).search(q, limit: 36);
-        if (!mounted || _activeQuery != q) return;
-        setState(() {
-          _searchResult = res;
-          _isSearching = false;
-        });
-      } catch (e) {
-        if (!mounted || _activeQuery != q) return;
-        setState(() {
-          _searchError = e.toString();
-          _isSearching = false;
-        });
+      _isSearching = q.isNotEmpty;
+      if (q.isEmpty) {
+        _displayedQuery = null;
+        _searchResult = const SearchResultBundle();
       }
     });
+    if (q.isEmpty) return;
+    if (immediately) {
+      unawaited(_resolveSearch(q, token));
+    } else {
+      _debounce = Timer(
+        const Duration(milliseconds: 280),
+        () => _resolveSearch(q, token),
+      );
+    }
+  }
+
+  Future<void> _resolveSearch(String q, int token) async {
+    try {
+      final result = await ref.read(neteaseClientProvider).search(q, limit: 36);
+      if (!mounted || token != _queryToken) return;
+      setState(() {
+        _displayedQuery = q;
+        _searchResult = result;
+        _isSearching = false;
+      });
+    } catch (e) {
+      if (!mounted || token != _queryToken) return;
+      setState(() {
+        _searchError = e.toString();
+        _isSearching = false;
+      });
+    }
   }
 
   @override
@@ -98,19 +105,18 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
 
   @override
   Widget build(BuildContext context) {
-    final width = ViewScope.sizeOf(context).width;
-    final hPad = ((width - 400.0) / 30.0 + 18.0).clamp(18.0, 26.0);
+    final hPad = context.listInsets.margin;
     final hotKeywords = ref.watch(hotKeywordsProvider);
 
     return Scaffold(
-      title: '探索',
+      title: _activeQuery.isEmpty ? '探索' : '“$_activeQuery”',
       isLoading: _isSearching,
       // PaperBase's signature water-droplet / optical glass search bar morph!
       searchState: AppBarSearchState(
         onSearch: _onSearchQueryChanged,
         onSubmit: ({required back}) {
           if (_activeQuery.isNotEmpty) {
-            _onSearchQueryChanged(_activeQuery);
+            _onSearchQueryChanged(_activeQuery, immediately: true);
           }
         },
       ),
@@ -121,6 +127,7 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
 
           return SpringSwap(
             resizes: false,
+            fadeThrough: true,
             duration: const Duration(milliseconds: 260),
             child: _activeQuery.isNotEmpty
                 ? _buildSearchResults(
@@ -164,48 +171,51 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
         SliverPadding(
           padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 16),
           sliver: SliverToBoxAdapter(
-            child: hotKeywords.when(
-              loading: () => const SizedBox.shrink(),
-              error: (_, _) => const SizedBox.shrink(),
-              data: (words) => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 10,
-                children: [
-                  Text(
-                    '热门搜索（也可点击右上角放大镜或按 Ctrl+F）',
-                    style: AppTextStyle.caption1
-                        .of(context, emphasized: true)
-                        .copyWith(color: colorScheme.onSurfaceVariant),
-                  ),
-                  MotionWrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final w in words.take(10))
-                        ElasticPress(
-                          key: ValueKey(w),
-                          child: PressSurface(
-                            fill: SurfaceLevel.card.colorOf(colorScheme),
-                            shape: AppShape.full,
-                            onPressed: () => _onSearchQueryChanged(w),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 13,
-                                vertical: 7,
-                              ),
-                              child: Text(
-                                w,
-                                style: AppTextStyle.footnote.of(
-                                  context,
-                                  emphasized: true,
+            child: SpringSwap(
+              child: hotKeywords.when(
+                loading: () => const SizedBox.shrink(),
+                error: (_, _) => const SizedBox.shrink(),
+                data: (words) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 10,
+                  children: [
+                    Text(
+                      '热门搜索',
+                      style: AppTextStyle.subheadline
+                          .of(context, emphasized: true)
+                          .copyWith(color: colorScheme.onSurfaceVariant),
+                    ),
+                    MotionWrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final w in words.take(10))
+                          LiftedPress(
+                            key: ValueKey(w),
+                            child: PressSurface(
+                              fill: SurfaceLevel.card.colorOf(colorScheme),
+                              shape: AppShape.full,
+                              onPressed: () =>
+                                  _onSearchQueryChanged(w, immediately: true),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 13,
+                                  vertical: 7,
+                                ),
+                                child: Text(
+                                  w,
+                                  style: AppTextStyle.footnote.of(
+                                    context,
+                                    emphasized: true,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -214,7 +224,7 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
         // Category pills strip
         SliverToBoxAdapter(
           child: SizedBox(
-            height: 38,
+            height: 18 + MediaQuery.textScalerOf(context).scale(20),
             child: ListView.separated(
               padding: EdgeInsets.symmetric(horizontal: hPad),
               scrollDirection: Axis.horizontal,
@@ -224,7 +234,7 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
               itemBuilder: (context, index) {
                 final cat = _categories[index];
                 final selected = cat == _selectedCategory;
-                return ElasticPress(
+                return LiftedPress(
                   child: PressSurface(
                     fill: selected
                         ? colorScheme.primary
@@ -259,27 +269,19 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
         // Category Playlists Responsive Grid (each card uses OpenContainer.zoom!)
         SliverPadding(
           padding: EdgeInsets.fromLTRB(hPad, 18, hPad, bottomPad),
-          sliver: categoryPlaylists.when(
-            loading: () => const SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(child: ActivityIndicator.page()),
-            ),
-            error: (e, _) => SliverToBoxAdapter(
-              child: Center(child: Text('加载分类歌单失败：$e')),
-            ),
-            data: (playlists) => SliverToBoxAdapter(
-              child: MotionWrap(
-                spacing: 14,
-                runSpacing: 18,
-                children: [
-                  for (final p in playlists)
-                    SizedBox(
-                      key: ValueKey(p.id),
-                      width: 164,
-                      height: 224,
-                      child: PlaylistZoomCard(playlist: p, width: 164),
-                    ),
-                ],
+          sliver: SliverToBoxAdapter(
+            child: SpringSwap(
+              fadeThrough: true,
+              child: categoryPlaylists.when(
+                loading: () => const Padding(
+                  padding: EdgeInsets.only(top: 42),
+                  child: Center(child: ActivityIndicator.page()),
+                ),
+                error: (e, _) => Center(child: Text('加载分类歌单失败：$e')),
+                data: (playlists) => PlaylistGrid(
+                  key: ValueKey(_selectedCategory),
+                  items: playlists,
+                ),
               ),
             ),
           ),
@@ -294,7 +296,13 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
     required double bottomPad,
     required double hPad,
   }) {
-    final playback = ref.watch(playerControllerProvider);
+    // A departing sliver keeps the same immutable snapshot while the next
+    // query arrives. Its builders cannot index into the replacement list.
+    final result = _searchResult;
+    final playback = ref.watch(libraryPresentationProvider);
+    final cramped =
+        MediaQuery.sizeOf(context).width < 395 ||
+        MediaQuery.textScalerOf(context).scale(16) > 18;
     final controller = ref.read(playerControllerProvider.notifier);
     final colorScheme = context.colorScheme;
 
@@ -306,14 +314,20 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
           child: Row(
             children: [
               Expanded(
-                child: SegmentedControl<_SearchKind>(
+                child: ChoiceBar<_SearchKind>(
                   segments: [
-                    (_SearchKind.songs, '单曲 (${_searchResult.tracks.length})'),
+                    (
+                      _SearchKind.songs,
+                      cramped ? '单曲' : '单曲 (${result.tracks.length})',
+                    ),
                     (
                       _SearchKind.playlists,
-                      '歌单 (${_searchResult.playlists.length})',
+                      cramped ? '歌单' : '歌单 (${result.playlists.length})',
                     ),
-                    (_SearchKind.albums, '专辑 (${_searchResult.albums.length})'),
+                    (
+                      _SearchKind.albums,
+                      cramped ? '专辑' : '专辑 (${result.albums.length})',
+                    ),
                   ],
                   value: _searchKind,
                   onChanged: (k) => setState(() => _searchKind = k),
@@ -323,76 +337,78 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
               TonalButton(
                 size: TonalButtonSize.compact,
                 label: '返回分类',
-                onPressed: () => _onSearchQueryChanged(''),
+                onPressed: () {
+                  context
+                      .findAncestorStateOfType<ScaffoldState>()
+                      ?.handleExitSearching();
+                  if (_activeQuery.isNotEmpty) _onSearchQueryChanged('');
+                },
               ),
             ],
           ),
         ),
         Expanded(
-          child: _isSearching
-              ? const Center(child: ActivityIndicator.page())
-              : _searchError != null
-              ? Center(child: Text('搜索出错：$_searchError'))
-              : PageStage(
-                  index: _searchKind.index,
-                  itemCount: 3,
-                  axis: Axis.horizontal,
-                  pageBuilder: (context, idx, _) => switch (_SearchKind.values[idx]) {
-                    _SearchKind.songs => CustomScrollView(
-                      physics: const BouncingScrollPhysics(),
-                      slivers: [
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(
-                            hPad - 6,
-                            4,
-                            hPad - 6,
-                            bottomPad,
-                          ),
-                          sliver: SuperSliverList(
-                            extentEstimation: (index, _) => 60.0,
-                            delegate: SliverChildBuilderDelegate(
-                              (context, index) {
-                                final t = _searchResult.tracks[index];
+          child: SpringSwap(
+            resizes: false,
+            fadeThrough: true,
+            child: _searchError != null
+                ? Center(
+                    key: const ValueKey('search-error'),
+                    child: Text('搜索出错：$_searchError'),
+                  )
+                : _displayedQuery == null
+                ? const Center(
+                    key: ValueKey('search-loading'),
+                    child: ActivityIndicator.page(),
+                  )
+                : PageStage(
+                    key: ValueKey(_displayedQuery),
+                    index: _searchKind.index,
+                    itemCount: 3,
+                    axis: Axis.horizontal,
+                    pageBuilder: (context, idx, _) => switch (_SearchKind
+                        .values[idx]) {
+                      _SearchKind.songs => CustomScrollView(
+                        physics: const BouncingScrollPhysics(),
+                        slivers: [
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              hPad,
+                              4,
+                              hPad,
+                              bottomPad,
+                            ),
+                            sliver: SuperSliverList(
+                              extentEstimation: (index, _) => 60.0,
+                              delegate: SliverChildBuilderDelegate((
+                                context,
+                                index,
+                              ) {
+                                final t = result.tracks[index];
                                 final isCurrent =
                                     playback.currentTrack?.id == t.id;
-                                final cover = t.resizedCover(128);
                                 return PressSurface(
                                   fill: isCurrent
                                       ? colorScheme.primary.withValues(
                                           alpha: 0.10,
                                         )
                                       : Colors.transparent,
-                                  shape: AppShape.all(14),
-                                  onPressed: () => controller.playQueue(
-                                    _searchResult.tracks,
-                                    initialIndex: index,
+                                  shape: AppShape.all(FlowRadius.row),
+                                  onPressed: () => controller.selectTrack(
+                                    result.tracks,
+                                    index,
                                   ),
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
+                                      horizontal: FlowGeometry.rowInset,
                                       vertical: 8,
                                     ),
                                     child: Row(
                                       children: [
-                                        ClipRSuperellipse(
-                                          borderRadius: BorderRadius.circular(
-                                            10,
-                                          ),
-                                          child:
-                                              (cover != null &&
-                                                  cover.isNotEmpty)
-                                              ? Image.network(
-                                                  cover,
-                                                  width: 46,
-                                                  height: 46,
-                                                  fit: BoxFit.cover,
-                                                )
-                                              : Container(
-                                                  width: 46,
-                                                  height: 46,
-                                                  color: colorScheme.primary
-                                                      .withValues(alpha: 0.16),
-                                                ),
+                                        TrackArtwork(
+                                          track: t,
+                                          current: isCurrent,
+                                          side: FlowGeometry.thumb,
                                         ),
                                         const SizedBox(width: 12),
                                         Expanded(
@@ -438,8 +454,7 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
                                                 color: colorScheme
                                                     .onSurfaceVariant,
                                                 fontFeatures: const [
-                                                  ui.FontFeature
-                                                      .tabularFigures(),
+                                                  ui.FontFeature.tabularFigures(),
                                                 ],
                                               ),
                                         ),
@@ -447,117 +462,103 @@ class _ExplorePageState extends ConsumerState<ExplorePage> {
                                     ),
                                   ),
                                 );
-                              },
-                              childCount: _searchResult.tracks.length,
+                              }, childCount: result.tracks.length),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    _SearchKind.playlists => SingleChildScrollView(
-                      physics: const BouncingScrollPhysics(),
-                      padding: EdgeInsets.fromLTRB(hPad, 8, hPad, bottomPad),
-                      child: MotionWrap(
-                        spacing: 14,
-                        runSpacing: 16,
-                        children: [
-                          for (final p in _searchResult.playlists)
-                            SizedBox(
-                              key: ValueKey(p.id),
-                              width: 164,
-                              height: 224,
-                              child: PlaylistZoomCard(playlist: p, width: 164),
-                            ),
                         ],
                       ),
-                    ),
-                    _SearchKind.albums => ListView.builder(
-                      physics: const BouncingScrollPhysics(),
-                      padding: EdgeInsets.fromLTRB(
-                        hPad - 6,
-                        6,
-                        hPad - 6,
-                        bottomPad,
+                      _SearchKind.playlists => SingleChildScrollView(
+                        physics: const BouncingScrollPhysics(),
+                        padding: EdgeInsets.fromLTRB(hPad, 8, hPad, bottomPad),
+                        child: PlaylistGrid(items: result.playlists),
                       ),
-                      itemCount: _searchResult.albums.length,
-                      itemBuilder: (context, index) {
-                        final a = _searchResult.albums[index];
-                        final cover = a.resizedCover(160);
-                        return ZoomCollectionTrigger(
-                          radius: 14,
-                          detailBuilder: (_) => CollectionDetailPage(
-                            initialTitle: a.name,
-                            initialCoverUrl: a.coverUrl,
-                            albumId: a.id,
-                          ),
-                          cardBuilder: (context, open) => PressSurface(
-                            fill: Colors.transparent,
-                            shape: AppShape.all(14),
-                            onPressed: open,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                              child: Row(
-                                children: [
-                                  ClipRSuperellipse(
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: (cover != null && cover.isNotEmpty)
-                                        ? Image.network(
-                                            cover,
-                                            width: 48,
-                                            height: 48,
-                                            fit: BoxFit.cover,
-                                          )
-                                        : Container(
-                                            width: 48,
-                                            height: 48,
-                                            color: colorScheme.primary
-                                                .withValues(alpha: 0.16),
-                                          ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          a.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: AppTextStyle.subheadline.of(
-                                            context,
-                                            emphasized: true,
-                                          ),
+                      _SearchKind.albums => ListView.builder(
+                        physics: const BouncingScrollPhysics(),
+                        padding: EdgeInsets.fromLTRB(hPad, 6, hPad, bottomPad),
+                        itemCount: result.albums.length,
+                        itemBuilder: (context, index) {
+                          final a = result.albums[index];
+                          final cover = a.resizedCover(512);
+                          return ZoomCollectionTrigger(
+                            radius: FlowRadius.row,
+                            detailBuilder: (_) => CollectionDetailPage(
+                              initialTitle: a.name,
+                              initialCoverUrl: a.coverUrl,
+                              albumId: a.id,
+                            ),
+                            cardBuilder: (context, open) => PressSurface(
+                              fill: Colors.transparent,
+                              shape: AppShape.all(FlowRadius.row),
+                              onPressed: open,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: FlowGeometry.rowInset,
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    ArtworkHero(
+                                      child: ClipRSuperellipse(
+                                        borderRadius: BorderRadius.circular(
+                                          FlowRadius.thumbnail,
                                         ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          a.artistName ?? '专辑',
-                                          style: AppTextStyle.caption1
-                                              .of(context)
-                                              .copyWith(
-                                                color: colorScheme
-                                                    .onSurfaceVariant,
+                                        child:
+                                            (cover != null && cover.isNotEmpty)
+                                            ? MusicArtwork.network(
+                                                cover,
+                                                width: FlowGeometry.thumb,
+                                                height: FlowGeometry.thumb,
+                                              )
+                                            : Container(
+                                                width: FlowGeometry.thumb,
+                                                height: FlowGeometry.thumb,
+                                                color: colorScheme.primary
+                                                    .withValues(alpha: 0.16),
                                               ),
-                                        ),
-                                      ],
+                                      ),
                                     ),
-                                  ),
-                                  GlyphIcon(
-                                    AppGlyphs.chevronForward,
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                ],
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            a.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTextStyle.subheadline.of(
+                                              context,
+                                              emphasized: true,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            a.artistName ?? '专辑',
+                                            style: AppTextStyle.caption1
+                                                .of(context)
+                                                .copyWith(
+                                                  color: colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    GlyphIcon(
+                                      AppGlyphs.chevronForward,
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
-                  },
-                ),
+                          );
+                        },
+                      ),
+                    },
+                  ),
+          ),
         ),
       ],
     );

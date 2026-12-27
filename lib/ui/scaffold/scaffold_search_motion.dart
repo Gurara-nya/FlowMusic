@@ -30,7 +30,7 @@ final _searchMorphSpring = SpringDescription.withDampingRatio(
 );
 final _droplet = SpringSimulation(dropletSpring, 0, 1, 0);
 const double _dropletSize = 0.25;
-const _searchSettleDuration = Duration(milliseconds: 450);
+const _searchSettleDuration = Duration(milliseconds: 555);
 final _searchCurve = SpringCurve(_searchSpring, seconds: 0.45);
 
 class _SearchFrame {
@@ -236,6 +236,11 @@ class _SearchMove {
         : _step(time, from.groupSwell, 0, 0, 0.1) +
               (morphs ? 0.8 * riseAndFall(time - 0.25, 0.26, 18) : 0);
     final droplet = _droplet.x(time);
+    // A visible button may be travelling back when the field is tapped.
+    // Its live transform is the next path's first frame.
+    double handoff(double previous, double next) => from.leadOpacity < .01
+        ? next
+        : _step(time, previous, next, 0, .16, Curves.easeInOut);
     return _SearchFrame(
       fieldGrowth: growthAt(time),
       slotCollapse: _step(
@@ -260,12 +265,26 @@ class _SearchMove {
       contentOpacity: _step(time, from.contentOpacity, 0, 0, 0.1),
       glyphOpacity: switch (returns) {
         _SearchReturn.group => _step(time, from.glyphOpacity, 1, 0.3, 0.46),
-        _SearchReturn.morph => _step(time, from.glyphOpacity, 1, 0, 0.02),
+        _SearchReturn.morph => _step(
+          time,
+          from.glyphOpacity,
+          1,
+          0,
+          .095,
+          Curves.easeInOut,
+        ),
         _SearchReturn.droplet => _step(time, from.glyphOpacity, 1, 0.3, 0.5),
         _SearchReturn.pinch => _step(time, from.glyphOpacity, 1, 0.14, 0.3),
       },
       groupSwell: swell,
-      leadingOpacity: _step(time, from.leadingOpacity, 1, 0.16, 0.19),
+      leadingOpacity: _step(
+        time,
+        from.leadingOpacity,
+        1,
+        .14,
+        .25,
+        Curves.easeInOut,
+      ),
       towardLeading: _step(
         time,
         _step(time, from.towardLeading, 1, 0, 0.08),
@@ -285,27 +304,44 @@ class _SearchMove {
           : _step(time, from.glassLift, 0, 0, 0.1),
       leadOpacity: switch (returns) {
         _SearchReturn.group => actionsOpacity,
-        _SearchReturn.morph => _step(time, from.leadOpacity, 1, 0.61, 0.62),
-        _SearchReturn.droplet ||
-        _SearchReturn.pinch => _step(time, from.leadOpacity, 1, 0, 0.02),
+        _SearchReturn.morph => _step(
+          time,
+          from.leadOpacity,
+          1,
+          .55,
+          .67,
+          Curves.easeInOut,
+        ),
+        _SearchReturn.droplet || _SearchReturn.pinch => _step(
+          time,
+          from.leadOpacity,
+          1,
+          0,
+          .105,
+          Curves.easeInOut,
+        ),
       },
       fieldGlyphOpacity: morphs
           ? _step(time, from.fieldGlyphOpacity, 1, 0.33, 0.45)
           : _step(time, from.fieldGlyphOpacity, 0, 0, 0.03),
       fieldSwell: morphs ? swell : _step(time, from.fieldSwell, 0, 0, 0.1),
       dropletOffset: switch (returns) {
-        _SearchReturn.droplet =>
+        _SearchReturn.droplet => handoff(
+          from.dropletOffset,
           _dropletSize * (1 - droplet - 0.71 * riseAndFall(time, 0.19, 5.7)),
-        _SearchReturn.pinch => 0.46 * (1 - droplet),
+        ),
+        _SearchReturn.pinch => handoff(
+          from.dropletOffset,
+          0.46 * (1 - droplet),
+        ),
         _ => _step(time, from.dropletOffset, 0, 0, 0.05),
       },
       dropletSize: switch (returns) {
-        _SearchReturn.droplet => lerpDouble(
-          _dropletSize,
-          1,
-          _droplet.x(math.max(0, time - 0.31)),
-        )!,
-        _SearchReturn.pinch => droplet,
+        _SearchReturn.droplet => handoff(
+          from.dropletSize,
+          lerpDouble(_dropletSize, 1, _droplet.x(math.max(0, time - 0.31)))!,
+        ),
+        _SearchReturn.pinch => handoff(from.dropletSize, droplet),
         _ => _step(time, from.dropletSize, 1, 0, 0.05),
       },
       flankScale: drips || pinches
@@ -320,14 +356,18 @@ class _SearchClock extends Simulation {
 
   final _SearchMove move;
 
+  // Retarget in the same timebase as growthVelocityAt, even during a
+  // rapid open/close reversal. Every optical channel shares this clock.
   @override
-  double x(double time) => time;
+  double x(double time) => time * (initialRate + time * .20);
+
+  static const initialRate = .81;
 
   @override
-  double dx(double time) => 1;
+  double dx(double time) => initialRate + time * .40;
 
   @override
-  bool isDone(double time) => move.isDoneAt(time);
+  bool isDone(double time) => move.isDoneAt(x(time));
 }
 
 class _SearchChannel extends Animatable<double> {
@@ -342,7 +382,7 @@ class _SearchChannel extends Animatable<double> {
 
 class _SearchMotion {
   _SearchMotion(TickerProvider vsync)
-    : _clock = AnimationController.unbounded(vsync: vsync);
+    : _clock = AnimationController.unbounded(vsync: SteadyTickers(vsync));
 
   final AnimationController _clock;
   var _move = _SearchMove.settled(opens: false);
@@ -390,7 +430,10 @@ class _SearchMotion {
               },
         last.growthAt(time),
         open ? 1 : 0,
-        last.growthVelocityAt(time),
+        last.growthVelocityAt(time) *
+            (_clock.isAnimating
+                ? _clock.velocity / _SearchClock.initialRate
+                : 1),
         snapToEnd: true,
       ),
       // A field already moving turns back at once.

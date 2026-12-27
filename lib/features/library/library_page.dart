@@ -37,20 +37,21 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(appSettingsProvider);
-    final playback = ref.watch(playerControllerProvider);
+    final playback = ref.watch(libraryPresentationProvider);
     final controller = ref.read(playerControllerProvider.notifier);
     final userPlaylistsAsync = ref.watch(userPlaylistsProvider);
-    final discoveryAsync = ref.watch(homeDiscoveryProvider);
+    final recommendations = ref.watch(recommendedPlaylistsProvider);
 
     final size = ViewScope.sizeOf(context);
     final isMobileLandscape = size.width > size.height && size.height < 520;
     final showCoverFlow =
-        _manualCoverFlow ?? (isMobileLandscape && settings.autoLandscapeCoverFlow);
-    final hPad = ((size.width - 400.0) / 30.0 + 18.0).clamp(18.0, 26.0);
+        _manualCoverFlow ??
+        (isMobileLandscape && settings.autoLandscapeCoverFlow);
+    final hPad = context.listInsets.margin;
 
     final userPlaylists = userPlaylistsAsync.value ?? const <PlaylistSummary>[];
     final fallbackPlaylists =
-        discoveryAsync.value?.recommendedPlaylists ?? const <PlaylistSummary>[];
+        recommendations.value ?? const <PlaylistSummary>[];
 
     return Scaffold(
       title: '音乐库',
@@ -109,6 +110,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
 
           return SpringSwap(
             resizes: false,
+            fadeThrough: true,
             duration: const Duration(milliseconds: 320),
             child: showCoverFlow
                 ? Padding(
@@ -157,14 +159,15 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 22),
                         sliver: SliverToBoxAdapter(
                           child: Row(
-                            spacing: 14,
+                            spacing: FlowGeometry.columnGap,
                             children: [
                               Expanded(
                                 child: _ZoomHeroCollectionCard(
                                   title: '我喜欢的音乐',
-                                  subtitle: '${playback.likedTracks.length} 首歌曲',
+                                  subtitle:
+                                      '${playback.likedTracks.length} 首歌曲',
                                   coverUrl: playback.likedTracks.firstOrNull
-                                      ?.resizedCover(320),
+                                      ?.resizedCover(512),
                                   accentColor: innerContext.colorScheme.primary,
                                   glyph: MusicGlyphs.heartSolid,
                                   detail: CollectionDetailData(
@@ -191,7 +194,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                                   subtitle:
                                       '${playback.recentTracks.length} 首记录',
                                   coverUrl: playback.recentTracks.firstOrNull
-                                      ?.resizedCover(320),
+                                      ?.resizedCover(512),
                                   accentColor: const Color(0xFF4254B8),
                                   glyph: AppGlyphs.clock,
                                   detail: CollectionDetailData(
@@ -234,22 +237,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                         SliverPadding(
                           padding: EdgeInsets.symmetric(horizontal: hPad),
                           sliver: SliverToBoxAdapter(
-                            child: MotionWrap(
-                              spacing: 14,
-                              runSpacing: 18,
-                              children: [
-                                for (final p in userPlaylists)
-                                  SizedBox(
-                                    key: ValueKey(p.id),
-                                    width: 164,
-                                    height: 224,
-                                    child: PlaylistZoomCard(
-                                      playlist: p,
-                                      width: 164,
-                                    ),
-                                  ),
-                              ],
-                            ),
+                            child: PlaylistGrid(items: userPlaylists),
                           ),
                         ),
                       ],
@@ -281,112 +269,89 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                         ),
                         SliverPadding(
                           padding: EdgeInsets.fromLTRB(
-                            hPad - 6,
+                            hPad,
                             0,
-                            hPad - 6,
+                            hPad,
                             bottomPad,
                           ),
                           sliver: SuperSliverList(
                             extentEstimation: (index, _) => 58.0,
-                            delegate: SliverChildBuilderDelegate(
-                              (context, index) {
-                                final t = playback.recentTracks[index];
-                                final cover = t.resizedCover(128);
-                                final isCurrent =
-                                    playback.currentTrack?.id == t.id;
-                                final cs = context.colorScheme;
-                                return PressSurface(
-                                  fill: isCurrent
-                                      ? cs.primary.withValues(alpha: 0.10)
-                                      : Colors.transparent,
-                                  shape: AppShape.all(14),
-                                  onPressed: () => controller.playQueue(
-                                    playback.recentTracks,
-                                    initialIndex: index,
+                            delegate: SliverChildBuilderDelegate((
+                              context,
+                              index,
+                            ) {
+                              final t = playback.recentTracks[index];
+                              final isCurrent =
+                                  playback.currentTrack?.id == t.id;
+                              final cs = context.colorScheme;
+                              return PressSurface(
+                                fill: isCurrent
+                                    ? cs.primary.withValues(alpha: 0.10)
+                                    : Colors.transparent,
+                                shape: AppShape.all(FlowRadius.row),
+                                onPressed: () => controller.selectTrack(
+                                  playback.recentTracks,
+                                  index,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: FlowGeometry.rowInset,
+                                    vertical: 8,
                                   ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 7,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        ClipRSuperellipse(
-                                          borderRadius: BorderRadius.circular(
-                                            9,
-                                          ),
-                                          child:
-                                              (cover != null &&
-                                                  cover.isNotEmpty)
-                                              ? Image.network(
-                                                  cover,
-                                                  width: 42,
-                                                  height: 42,
-                                                  fit: BoxFit.cover,
-                                                )
-                                              : Container(
-                                                  width: 42,
-                                                  height: 42,
-                                                  color: cs.primary.withValues(
-                                                    alpha: 0.15,
+                                  child: Row(
+                                    children: [
+                                      TrackArtwork(
+                                        track: t,
+                                        current: isCurrent,
+                                        radius: FlowRadius.thumbnail,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              t.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppTextStyle.subheadline
+                                                  .of(context, emphasized: true)
+                                                  .copyWith(
+                                                    color: isCurrent
+                                                        ? cs.primary
+                                                        : null,
                                                   ),
-                                                ),
+                                            ),
+                                            Text(
+                                              t.artistNames,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppTextStyle.caption1
+                                                  .of(context)
+                                                  .copyWith(
+                                                    color: cs.onSurfaceVariant,
+                                                  ),
+                                            ),
+                                          ],
                                         ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                t.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: AppTextStyle.subheadline
-                                                    .of(
-                                                      context,
-                                                      emphasized: true,
-                                                    )
-                                                    .copyWith(
-                                                      color: isCurrent
-                                                          ? cs.primary
-                                                          : null,
-                                                    ),
-                                              ),
-                                              Text(
-                                                t.artistNames,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: AppTextStyle.caption1
-                                                    .of(context)
-                                                    .copyWith(
-                                                      color: cs
-                                                          .onSurfaceVariant,
-                                                    ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        Text(
-                                          t.formattedDuration,
-                                          style: AppTextStyle.caption1
-                                              .of(context)
-                                              .copyWith(
-                                                color: cs.onSurfaceVariant,
-                                                fontFeatures: const [
-                                                  ui.FontFeature
-                                                      .tabularFigures(),
-                                                ],
-                                              ),
-                                        ),
-                                      ],
-                                    ),
+                                      ),
+                                      Text(
+                                        t.formattedDuration,
+                                        style: AppTextStyle.caption1
+                                            .of(context)
+                                            .copyWith(
+                                              color: cs.onSurfaceVariant,
+                                              fontFeatures: const [
+                                                ui.FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                      ),
+                                    ],
                                   ),
-                                );
-                              },
-                              childCount:
-                                  playback.recentTracks.take(20).length,
-                            ),
+                                ),
+                              );
+                            }, childCount: playback.recentTracks.take(20).length),
                           ),
                         ),
                       ] else
@@ -448,13 +413,10 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       if (plId == null) return;
       final matched = playlists.where((p) => p.id == plId).firstOrNull;
       if (playImmediately) {
-        final detail = await ref
-            .read(neteaseClientProvider)
-            .fetchPlaylistDetail(plId);
-        await controller.playQueue(detail.tracks);
+        await playShelfPlaylist(context, controller, plId);
       } else if (matched != null && context.mounted) {
         await Navigator.of(context).push(
-          CardPageRoute<void>(
+          CollectionRoute<void>(
             builder: (_) => CollectionDetailPage(
               initialTitle: matched.name,
               initialCoverUrl: matched.coverUrl,
@@ -480,7 +442,7 @@ class _AccountOpticalCard extends ConsumerWidget {
     return DecoratedBox(
       decoration: ShapeDecoration(
         color: SurfaceLevel.card.colorOf(colorScheme),
-        shape: AppShape.all(20),
+        shape: AppShape.all(FlowRadius.card),
       ),
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -488,11 +450,10 @@ class _AccountOpticalCard extends ConsumerWidget {
           children: [
             ClipOval(
               child: profile?.avatarUrl != null
-                  ? Image.network(
+                  ? MusicArtwork.network(
                       profile!.avatarUrl!,
                       width: 50,
                       height: 50,
-                      fit: BoxFit.cover,
                     )
                   : Container(
                       width: 50,
@@ -569,7 +530,8 @@ class _AccountOpticalCard extends ConsumerWidget {
               TonalButton(
                 size: TonalButtonSize.compact,
                 label: '退出',
-                onPressed: () => ref.read(appSettingsProvider.notifier).logout(),
+                onPressed: () =>
+                    ref.read(appSettingsProvider.notifier).logout(),
               ),
           ],
         ),
@@ -600,27 +562,32 @@ class _ZoomHeroCollectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ZoomCollectionTrigger(
-      radius: 22,
+      radius: FlowRadius.card,
       detailBuilder: (_) => CollectionDetailPage(
         initialTitle: detail.title,
         initialCoverUrl: detail.coverUrl,
         preloadedDetail: detail,
       ),
-      cardBuilder: (context, open) => ElasticPress(
+      cardBuilder: (context, open) => LiftedPress(
         child: PressSurface(
           fill: accentColor,
-          shape: AppShape.all(22),
+          shape: AppShape.all(FlowRadius.card),
           inkColor: const Color(0x45FFFFFF),
           onPressed: open,
           child: SizedBox(
-            height: 132,
+            height: 84 + MediaQuery.textScalerOf(context).scale(48),
             child: ClipRSuperellipse(
-              borderRadius: BorderRadius.circular(22),
+              borderRadius: BorderRadius.circular(FlowRadius.card),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
                   if (coverUrl != null && coverUrl!.isNotEmpty)
-                    Image.network(coverUrl!, fit: BoxFit.cover),
+                    ArtworkHero(
+                      child: ClipRSuperellipse(
+                        borderRadius: BorderRadius.circular(FlowRadius.card),
+                        child: MusicArtwork.network(coverUrl!),
+                      ),
+                    ),
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(

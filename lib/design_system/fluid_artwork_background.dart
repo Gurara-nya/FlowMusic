@@ -23,6 +23,10 @@ class FluidArtworkBackground extends StatefulWidget {
   final bool playing;
   final bool forceDark;
   final double intensity;
+  static const shaderAsset = 'shaders/artwork_flow.frag';
+  static Future<void> prewarm() async {
+    await _FluidArtworkBackgroundState.program;
+  }
 
   @override
   State<FluidArtworkBackground> createState() => _FluidArtworkBackgroundState();
@@ -30,9 +34,14 @@ class FluidArtworkBackground extends StatefulWidget {
 
 class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
     with SingleTickerProviderStateMixin {
-  static Future<ui.FragmentProgram?>? _programFuture;
+  static ui.FragmentProgram? _program;
+  static final program = _compileProgram();
 
-  ui.FragmentProgram? _program;
+  ui.FragmentShader? _shader;
+  final _frame = ValueNotifier<int>(0);
+  bool _still = false;
+  double get _blend =>
+      _transitionProgress * _transitionProgress * (3 - 2 * _transitionProgress);
   ui.Image? _currentTexture;
   ui.Image? _previousTexture;
   ArtworkColors _colors = ArtworkColors.fallback;
@@ -56,32 +65,38 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
-    _initShaderAndFallback();
-    _loadArtwork(widget.artworkUrl);
+    _shader = _program?.fragmentShader();
+    final prepared = ArtworkPaletteExtractor.cachedVisual(widget.artworkUrl);
+    if (prepared != null) {
+      _loadedUrl = widget.artworkUrl;
+      _currentTexture = prepared.softenedTexture.clone();
+      _colors = _prevColors = prepared.colors;
+    } else {
+      _loadArtwork(widget.artworkUrl);
+    }
+    if (_shader == null || _currentTexture == null) _initShaderAndFallback();
     _syncTickerState();
   }
 
   Future<void> _initShaderAndFallback() async {
     final fallbackTex = await ArtworkPaletteExtractor.fallbackTexture();
     if (mounted && _currentTexture == null) {
-      setState(() {
-        _currentTexture = fallbackTex;
-        _previousTexture = fallbackTex;
-      });
+      _currentTexture = fallbackTex.clone();
+      _frame.value++;
     }
 
-    _programFuture ??= _compileProgram();
-    final program = await _programFuture;
-    if (mounted && program != null) {
-      setState(() {
-        _program = program;
-      });
+    final loaded = await program;
+    if (mounted && loaded != null && _shader == null) {
+      _shader = loaded.fragmentShader();
+      _frame.value++;
     }
   }
 
   static Future<ui.FragmentProgram?> _compileProgram() async {
     try {
-      return await ui.FragmentProgram.fromAsset('shaders/artwork_flow.frag');
+      return _program = await ui.FragmentProgram.fromAsset(
+        FluidArtworkBackground.shaderAsset,
+      );
     } catch (_) {
       return null;
     }
@@ -98,8 +113,20 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
     }
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _still = MediaQuery.disableAnimationsOf(context);
+    if (_still) {
+      _ticker.stop();
+      _transitionProgress = 1;
+    } else {
+      _syncTickerState();
+    }
+  }
+
   void _syncTickerState() {
-    final shouldRun = widget.playing || _transitionProgress < 0.999;
+    final shouldRun = !_still && (widget.playing || _transitionProgress < 1);
     if (shouldRun && !_ticker.isActive) {
       _lastElapsed = Duration.zero;
       _ticker.start();
@@ -114,13 +141,36 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
     final prepared = await ArtworkPaletteExtractor.resolve(url);
     if (!mounted || token != _requestToken) return;
 
-    setState(() {
-      _previousTexture = _currentTexture ?? prepared.softenedTexture;
-      _currentTexture = prepared.softenedTexture;
-      _prevColors = _colors;
-      _colors = prepared.colors;
-      _transitionProgress = 0.0;
-    });
+    // Hold owned handles so LRU eviction cannot invalidate a visible frame.
+    // A rapid A → B → C retarget starts from the current mixture of A and B.
+    final old = _previousTexture;
+    final current = _currentTexture;
+    final mix = _blend;
+    if (old != null && current != null && mix < 1) {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      const target = Rect.fromLTWH(0, 0, 160, 160);
+      for (final (image, alpha) in [(old, 1.0), (current, mix)]) {
+        canvas.drawImageRect(
+          image,
+          Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+          target,
+          Paint()..color = Color.fromRGBO(255, 255, 255, alpha),
+        );
+      }
+      final picture = recorder.endRecording();
+      _previousTexture = picture.toImageSync(160, 160);
+      picture.dispose();
+      current.dispose();
+    } else {
+      _previousTexture = current;
+    }
+    old?.dispose();
+    _currentTexture = prepared.softenedTexture.clone();
+    _prevColors = ArtworkColors.lerp(_prevColors, _colors, mix);
+    _colors = prepared.colors;
+    _transitionProgress = _still || current == null ? 1 : 0;
+    _frame.value++;
     _syncTickerState();
   }
 
@@ -143,7 +193,7 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
       final targetEnergy = 0.42 * widget.intensity;
       _energy += (targetEnergy - _energy) * (1.0 - math.exp(-dt / 0.65));
 
-      _flowTime += dt * 1.45 * (1.0 + _energy * 0.52 + _pulse * 0.16);
+      _flowTime += dt * 1.08 * (1.0 + _energy * 0.52 + _pulse * 0.16);
       final t = _flowTime;
 
       final beatWave = math.pow(0.5 + 0.5 * math.sin(t * 1.55), 3.0).toDouble();
@@ -175,7 +225,7 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
       _pulse *= math.exp(-dt / 0.25);
       _melody *= math.exp(-dt / 0.4);
       _detail *= math.exp(-dt / 0.3);
-      bool allSettled = _transitionProgress >= 0.999 && _energy < 0.003;
+      bool allSettled = _transitionProgress >= 1.0 && _energy < 0.003;
       for (int i = 0; i < 6; i++) {
         _bands[i] *= math.exp(-dt / 0.32);
         if (_bands[i] >= 0.003) allSettled = false;
@@ -185,102 +235,92 @@ class _FluidArtworkBackgroundState extends State<FluidArtworkBackground>
       }
     }
 
-    if (mounted) {
-      setState(() {});
-    }
+    _frame.value++;
   }
 
   @override
   void dispose() {
     _ticker.dispose();
+    _frame.dispose();
+    _shader?.dispose();
+    _previousTexture?.dispose();
+    _currentTexture?.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final isDark =
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(
+      painter: _ArtworkFlowShaderPainter(
+        this,
         widget.forceDark ||
-        Theme.of(context).colorScheme.brightness == Brightness.dark;
-    final blend =
-        _transitionProgress *
-        _transitionProgress *
-        (3.0 - 2.0 * _transitionProgress);
-
-    final program = _program;
-    final currTex = _currentTexture;
-    final prevTex = _previousTexture ?? currTex;
-
-    if (program != null && currTex != null && prevTex != null) {
-      return RepaintBoundary(
-        child: CustomPaint(
-          painter: _ArtworkFlowShaderPainter(
-            program: program,
-            currentTexture: currTex,
-            previousTexture: prevTex,
-            time: _flowTime,
-            darkness: isDark ? 1.0 : 0.0,
-            blend: blend,
-            energy: _energy,
-            pulse: _pulse,
-            melody: _melody,
-            detail: _detail,
-            bands: _bands,
-          ),
-          size: Size.infinite,
-        ),
-      );
-    }
-
-    final activeColors = ArtworkColors.lerp(_prevColors, _colors, blend);
-    final angle = _flowTime * 0.14;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment(math.cos(angle), math.sin(angle)),
-          end: Alignment(-math.cos(angle), -math.sin(angle)),
-          colors: [
-            activeColors.primary,
-            activeColors.tertiary,
-            activeColors.secondary,
-            activeColors.ambient,
-          ],
-        ),
+            Theme.of(context).colorScheme.brightness == Brightness.dark,
       ),
-    );
-  }
+      size: Size.infinite,
+    ),
+  );
 }
 
+/// The shader and ticker live as long as the surface. A clock tick only
+/// invalidates this paint boundary, never the app's layout or widget tree.
 class _ArtworkFlowShaderPainter extends CustomPainter {
-  _ArtworkFlowShaderPainter({
-    required this.program,
-    required this.currentTexture,
-    required this.previousTexture,
-    required this.time,
-    required this.darkness,
-    required this.blend,
-    required this.energy,
-    required this.pulse,
-    required this.melody,
-    required this.detail,
-    required this.bands,
-  });
-
-  final ui.FragmentProgram program;
-  final ui.Image currentTexture;
-  final ui.Image previousTexture;
-  final double time;
-  final double darkness;
-  final double blend;
-  final double energy;
-  final double pulse;
-  final double melody;
-  final double detail;
-  final List<double> bands;
+  _ArtworkFlowShaderPainter(this.source, this.dark)
+    : super(repaint: source._frame);
+  final _FluidArtworkBackgroundState source;
+  final bool dark;
+  static const _homes = [
+    Offset(.24, .82),
+    Offset(.78, .76),
+    Offset(.30, .48),
+    Offset(.72, .42),
+    Offset(.46, .20),
+    Offset(.82, .14),
+  ];
+  static final _outward = _homes
+      .map((home) {
+        final offset = home - const Offset(.5, .5);
+        return offset * (.12 / offset.distance);
+      })
+      .toList(growable: false);
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final shader = program.fragmentShader();
+    final shader = source._shader;
+    final currentTexture = source._currentTexture;
+    final previousTexture = source._previousTexture ?? currentTexture;
+    final blend = source._blend;
+    final time = source._flowTime;
+    if (shader == null || currentTexture == null || previousTexture == null) {
+      final colors = ArtworkColors.lerp(
+        source._prevColors,
+        source._colors,
+        blend,
+      );
+      final angle = time * .14;
+      final bounds = Offset.zero & size;
+      final gradient = LinearGradient(
+        begin: Alignment(math.cos(angle), math.sin(angle)),
+        end: Alignment(-math.cos(angle), -math.sin(angle)),
+        colors: [
+          for (final tone in [
+            colors.primary,
+            colors.tertiary,
+            colors.secondary,
+            colors.ambient,
+          ])
+            dark ? Color.lerp(const Color(0xFF121519), tone, .22)! : tone,
+        ],
+      );
+      canvas.drawRect(bounds, Paint()..shader = gradient.createShader(bounds));
+      return;
+    }
+    final darkness = dark ? 1.0 : 0.0;
+    final energy = source._energy,
+        pulse = source._pulse,
+        melody = source._melody,
+        detail = source._detail;
+    final bands = source._bands;
     shader.setFloat(0, size.width);
     shader.setFloat(1, size.height);
     shader.setFloat(2, time);
@@ -297,18 +337,34 @@ class _ArtworkFlowShaderPainter extends CustomPainter {
     shader.setFloat(13, bands[4]);
     shader.setFloat(14, bands[5]);
 
+    // These transforms are common to every pixel in a lens. Calculate
+    // them once per frame, even if several buttons refract this picture.
+    for (int i = 0; i < _homes.length; i++) {
+      final p = _homes[i];
+      final axis = _outward[i];
+      final phase = i * 1.7;
+      final angle = time * .05 + i * 1.1;
+      final at = 15 + i * 4;
+      shader.setFloat(
+        at,
+        p.dx + math.sin(time * .07 + phase) * .07 + axis.dx * bands[i],
+      );
+      shader.setFloat(
+        at + 1,
+        p.dy + math.cos(time * .06 + phase * 1.3) * .07 + axis.dy * bands[i],
+      );
+      shader.setFloat(at + 2, math.cos(angle));
+      shader.setFloat(at + 3, math.sin(angle));
+    }
     shader.setImageSampler(0, currentTexture);
     shader.setImageSampler(1, previousTexture);
 
+    // One draw per scene. A second off-screen texture here forces a GPU
+    // synchronization point on every drag frame on Android.
     canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
   }
 
   @override
-  bool shouldRepaint(covariant _ArtworkFlowShaderPainter oldDelegate) {
-    return oldDelegate.time != time ||
-        oldDelegate.blend != blend ||
-        oldDelegate.darkness != darkness ||
-        oldDelegate.currentTexture != currentTexture ||
-        oldDelegate.previousTexture != previousTexture;
-  }
+  bool shouldRepaint(covariant _ArtworkFlowShaderPainter oldDelegate) =>
+      oldDelegate.dark != dark || oldDelegate.source != source;
 }

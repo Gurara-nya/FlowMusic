@@ -115,6 +115,11 @@ class _CoverFlowViewState extends State<CoverFlowView>
     final currentPos = _presented;
     _offset.x = currentPos - clamped;
     _offset.v = velocity;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _ticker.stop();
+      _offset.stop();
+      _checkDetentHaptic(clamped);
+    }
     _target = clamped;
     _dragging = false;
     if (!_offset.isAtRest) {
@@ -125,6 +130,10 @@ class _CoverFlowViewState extends State<CoverFlowView>
     } else {
       setState(() {});
     }
+  }
+
+  void _cancelDrag() {
+    if (_dragging) _setTargetWithVelocity(_livePosition);
   }
 
   void _checkDetentHaptic(double pos) {
@@ -151,9 +160,7 @@ class _CoverFlowViewState extends State<CoverFlowView>
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     final isDark = colorScheme.brightness == Brightness.dark;
-    final floorColor = isDark
-        ? const Color(0xFF07070A)
-        : const Color(0xFFF4F4F8);
+    final floorColor = SurfaceLevel.page.colorOf(colorScheme);
 
     if (widget.items.isEmpty) {
       return ColoredBox(
@@ -173,20 +180,41 @@ class _CoverFlowViewState extends State<CoverFlowView>
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        final w = constraints.maxWidth;
         final usableHeight = math.max(
-          136.0,
+          1.0,
           constraints.maxHeight - widget.bottomInset,
         );
-        final side = math.min(
-          310.0,
-          math.max(
-            112.0,
-            math.min(usableHeight * 0.55, constraints.maxWidth * 0.42),
-          ),
+        final labelHeight = MediaQuery.textScalerOf(context).scale(44) + 8;
+        final artRoom = math.max(1.0, usableHeight - labelHeight - 16);
+        // When the dock leaves a shallow strip of space, the caption
+        // slides alongside the artwork. Interpolate all three anchors,
+        // including while the dock itself is on its way in.
+        final raw = ((labelHeight + 188 - usableHeight) / 85).clamp(0.0, 1.0);
+        final beside = raw * raw * (3 - 2 * raw);
+        // The bottom inset now includes both floating bars. Reclaim only
+        // the extra list spacing, never the area used by the controls.
+        final compactHeight = usableHeight + math.min(16.0, widget.bottomInset);
+        final stacked = math.min(
+          artRoom * .94,
+          math.min(340.0, math.min(usableHeight * .60, w * .58)),
         );
-        final centerX = constraints.maxWidth / 2.0;
-        final centerY = math.max(side * 0.54, usableHeight * 0.42);
-        final dragStep = side * 0.42;
+        final landscape = math.min(compactHeight * .80, w * .32);
+        double between(double a, double b) => a + (b - a) * beside;
+        final side = math.max(1.0, between(stacked, landscape));
+        final centerX = w * between(.50, .302);
+        final centerY = between(
+          math.min(
+            artRoom - stacked / 2,
+            math.max(stacked * .53, usableHeight * .42),
+          ),
+          compactHeight * .483,
+        );
+        final labelY = between(
+          centerY + side * .5 + 16,
+          math.max(0, centerY - labelHeight * .5 + 3),
+        );
+        final dragStep = side * 0.68;
 
         final slots =
             ((constraints.maxWidth / 2.0 / side - _firstGap) / _step).ceil() +
@@ -196,17 +224,17 @@ class _CoverFlowViewState extends State<CoverFlowView>
         final startIdx = math.max(0, centerRounded - reach);
         final endIdx = math.min(widget.items.length - 1, centerRounded + reach);
 
-        final indices = <int>[
-          for (int i = startIdx; i <= endIdx; i++) i,
-        ]..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
+        final indices = <int>[for (int i = startIdx; i <= endIdx; i++) i]
+          ..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
 
         final activeItem = widget.items[centerRounded];
 
         return Listener(
+          onPointerCancel: (_) => _cancelDrag(),
           onPointerSignal: (signal) {
             if (signal is PointerScrollEvent) {
-              final delta = signal.scrollDelta.dx.abs() >
-                      signal.scrollDelta.dy.abs()
+              final delta =
+                  signal.scrollDelta.dx.abs() > signal.scrollDelta.dy.abs()
                   ? signal.scrollDelta.dx
                   : signal.scrollDelta.dy;
               final stepDelta = (delta / 90.0).clamp(-3.0, 3.0);
@@ -232,16 +260,14 @@ class _CoverFlowViewState extends State<CoverFlowView>
               _checkDetentHaptic(rubber);
             },
             onHorizontalDragEnd: (details) {
-              final velCovers =
-                  -(details.primaryVelocity ?? 0.0) / dragStep;
+              if (!_dragging) return;
+              final velCovers = -(details.primaryVelocity ?? 0.0) / dragStep;
               _setTargetWithVelocity(
                 _livePosition + velCovers * 0.20,
                 velocity: velCovers.clamp(-18.0, 18.0),
               );
             },
-            onHorizontalDragCancel: () {
-              _setTargetWithVelocity(_livePosition);
-            },
+            onHorizontalDragCancel: _cancelDrag,
             child: ColoredBox(
               color: floorColor,
               child: Stack(
@@ -280,12 +306,31 @@ class _CoverFlowViewState extends State<CoverFlowView>
                       isDark: isDark,
                     ),
 
-                  // Smooth spring-swapped live centered caption
+                  if (beside > 0)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              stops: const [.455, .59, 1],
+                              colors: [
+                                floorColor.withValues(alpha: 0),
+                                floorColor.withValues(alpha: beside),
+                                floorColor.withValues(alpha: beside),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   Positioned(
-                    left: 32,
-                    right: 32,
-                    top: centerY + side * 0.5 + 16,
-                    child: IgnorePointer(
+                    key: const ValueKey('flow-caption'),
+                    left: between(32, w * .57),
+                    right: between(32, 14),
+                    top: labelY,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => widget.onOpen(activeItem),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -329,10 +374,14 @@ class _CoverFlowViewState extends State<CoverFlowView>
     required bool isDark,
   }) {
     final distance = index - pos;
+    // The two front projections have to clear each other *before* they
+    // swap paint order. The smooth turn keeps the outer stack compact.
     final near = distance.clamp(-1.0, 1.0);
-    final xOffset = (near * _firstGap + (distance - near) * _step) * side;
-    final scale = 1.0 - near.abs() * (1.0 - _sideScale);
-    final angle = -near * _sideAngleRad;
+    final turn = math.sin(near * math.pi * .5);
+    final spread = math.sin((distance / .70).clamp(-1.0, 1.0) * math.pi * .5);
+    final xOffset = (distance * _step + (_firstGap - _step) * spread) * side;
+    final scale = 1.0 - turn * turn * (1.0 - _sideScale);
+    final angle = -turn * _sideAngleRad;
     final dimming = math.min(
       0.58,
       math.min(1.0, distance.abs()) * 0.18 +
@@ -340,7 +389,7 @@ class _CoverFlowViewState extends State<CoverFlowView>
     );
 
     final matrix = Matrix4.identity()
-      ..setEntry(3, 2, 0.0018)
+      ..setEntry(3, 2, .44 / side)
       ..rotateY(angle)
       ..scaleByDouble(scale, scale, 1.0, 1.0);
 
@@ -348,7 +397,7 @@ class _CoverFlowViewState extends State<CoverFlowView>
     final isCentered = distance.abs() < 0.45;
 
     return Positioned(
-      key: ValueKey(item.id),
+      key: ValueKey((index, item.id)),
       left: centerX - side / 2.0 + xOffset,
       top: centerY - side / 2.0,
       width: side,
@@ -374,10 +423,14 @@ class _CoverFlowViewState extends State<CoverFlowView>
                   fit: StackFit.expand,
                   children: [
                     _CoverArtworkFace(coverUrl: item.coverUrl, side: side),
-                    if (dimming > 0.01)
-                      ColoredBox(
-                        color: floorColor.withValues(alpha: dimming),
+                    IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: ShapeDecoration(
+                          shape: AppShape.all(FlowRadius.album),
+                          color: floorColor.withValues(alpha: dimming),
+                        ),
                       ),
+                    ),
                     Positioned(
                       top: 10,
                       right: 10,
@@ -423,9 +476,14 @@ class _CoverFlowViewState extends State<CoverFlowView>
                       Transform(
                         alignment: Alignment.center,
                         transform: Matrix4.diagonal3Values(1.0, -1.0, 1.0),
-                        child: _CoverArtworkFace(
-                          coverUrl: item.coverUrl,
-                          side: side,
+                        child: OverflowBox(
+                          minHeight: side,
+                          maxHeight: side,
+                          alignment: Alignment.bottomCenter,
+                          child: _CoverArtworkFace(
+                            coverUrl: item.coverUrl,
+                            side: side,
+                          ),
                         ),
                       ),
                       DecoratedBox(
@@ -468,14 +526,13 @@ class _CoverArtworkFace extends StatelessWidget {
   Widget build(BuildContext context) {
     final url = coverUrl;
     return ClipRSuperellipse(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(FlowRadius.album),
       child: (url != null && url.isNotEmpty)
-          ? Image.network(
+          ? MusicArtwork.network(
               url,
               width: side,
               height: side,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _placeholder(context),
+              placeholder: _placeholder(context),
             )
           : _placeholder(context),
     );

@@ -12,6 +12,7 @@ import 'app/theme.dart';
 import 'app/ui_strings.dart';
 import 'core/player/player_controller.dart';
 import 'core/settings/app_settings.dart';
+import 'design_system/cover_source.dart';
 import 'ui/ui.dart';
 
 class FlowMusicApp extends ConsumerStatefulWidget {
@@ -22,7 +23,7 @@ class FlowMusicApp extends ConsumerStatefulWidget {
 }
 
 class _FlowMusicAppState extends ConsumerState<FlowMusicApp>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   /// Clear optical lens glass at 0.0, frosted ground glass at 1.0.
   late final SpringValue _frost;
 
@@ -31,6 +32,7 @@ class _FlowMusicAppState extends ConsumerState<FlowMusicApp>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(SystemNavigator.setFrameworkHandlesBack(true));
     if (defaultTargetPlatform == TargetPlatform.android) {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
@@ -59,7 +61,11 @@ class _FlowMusicAppState extends ConsumerState<FlowMusicApp>
   }
 
   @override
+  void didHaveMemoryPressure() => CoverSource.shared.clear();
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _frost.dispose();
     super.dispose();
   }
@@ -93,6 +99,7 @@ class _FlowMusicAppState extends ConsumerState<FlowMusicApp>
       ],
       liquidGlass: glass == GlassLook.opaque ? null : LiquidGlassQuality.ultra,
       liquidGlassFrost: _frost,
+      localGlassContrast: true,
       textScale: textScale,
       minTextScale: 0.85,
       maxTextScale: 1.35,
@@ -126,7 +133,17 @@ class PageFrame extends StatelessWidget {
     child: LayoutBuilder(
       builder: (context, constraints) => ViewScope(
         size: constraints.biggest,
-        isMobile: constraints.maxWidth <= _maxMobileWidth,
+        listInsets: ListInsets(
+          margin: FlowGeometry.margin(constraints.maxWidth),
+          leading: FlowGeometry.edge,
+        ),
+        // On a short landscape phone a bottom dock and the mini player
+        // could otherwise consume almost all of the space below the title.
+        isMobile:
+            constraints.maxWidth <= _maxMobileWidth &&
+            !(constraints.maxWidth >= 480 &&
+                constraints.maxHeight < 420 &&
+                constraints.maxWidth > constraints.maxHeight * 1.14),
         child: child,
       ),
     ),

@@ -5,7 +5,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
-import 'package:http/http.dart' as http;
+
+import '../core/models/music_models.dart';
+import 'cover_source.dart';
 
 /// Dominant palette & softened GPU texture extracted from an album cover.
 /// Uses saturation-weighted circular HSB mean so grey/black borders never wash
@@ -79,25 +81,23 @@ class ArtworkPaletteExtractor {
   static Future<ui.Image> makePaletteTexture(ArtworkColors colors) async {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final paint = Paint()..isAntiAlias = false;
+    const area = Rect.fromLTWH(0, 0, 64, 64);
     canvas.drawRect(
-      const Rect.fromLTWH(0, 0, 1, 1),
-      paint..color = colors.primary,
-    );
-    canvas.drawRect(
-      const Rect.fromLTWH(1, 0, 1, 1),
-      paint..color = colors.tertiary,
-    );
-    canvas.drawRect(
-      const Rect.fromLTWH(0, 1, 1, 1),
-      paint..color = colors.secondary,
-    );
-    canvas.drawRect(
-      const Rect.fromLTWH(1, 1, 1, 1),
-      paint..color = colors.ambient,
+      area,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            colors.primary,
+            colors.tertiary,
+            colors.secondary,
+            colors.ambient,
+          ],
+        ).createShader(area),
     );
     final picture = recorder.endRecording();
-    final image = picture.toImageSync(2, 2);
+    final image = picture.toImageSync(64, 64);
     picture.dispose();
     return image;
   }
@@ -110,7 +110,17 @@ class ArtworkPaletteExtractor {
 
   static ArtworkColors? cachedColors(String? url) {
     if (url == null || url.isEmpty) return null;
-    return _colorCache[_resizedCoverUrl(url, 320)];
+    return _colorCache[resizeNeteaseImage(url, 512)];
+  }
+
+  /// A first-frame read for a player opening on an already visible album.
+  /// The receiver clones the texture if it will outlive this paint.
+  static PreparedArtworkVisual? cachedVisual(String? imageUrl) {
+    final key = resizeNeteaseImage(imageUrl, 512);
+    if (key == null) return null;
+    final colors = _colorCache[key], texture = _textureCache[key];
+    if (colors == null || texture == null) return null;
+    return PreparedArtworkVisual(colors: colors, softenedTexture: texture);
   }
 
   static Future<PreparedArtworkVisual> resolve(String? imageUrl) async {
@@ -121,7 +131,7 @@ class ArtworkPaletteExtractor {
       );
     }
 
-    final normalizedUrl = _resizedCoverUrl(imageUrl, 320);
+    final normalizedUrl = resizeNeteaseImage(imageUrl, 512)!;
     final hitColors = _colorCache[normalizedUrl];
     final hitTexture = _textureCache[normalizedUrl];
     if (hitColors != null && hitTexture != null) {
@@ -143,56 +153,59 @@ class ArtworkPaletteExtractor {
     }
   }
 
-  static String _resizedCoverUrl(String raw, int size) {
-    final httpsUrl = raw.startsWith('http://')
-        ? 'https://${raw.substring(7)}'
-        : raw;
-    if (httpsUrl.contains('126.net') && !httpsUrl.contains('param=')) {
-      final joiner = httpsUrl.contains('?') ? '&' : '?';
-      return '$httpsUrl${joiner}param=${size}y$size';
+  // Resolve the same Flutter image key as the player, instead of downloading
+  // the cover three times for its thumbnail, HCT colors and GPU background.
+  /// The caller owns the returned frame and must dispose it.
+  static Future<ImageInfo> imageFrame(String url) async {
+    final frame = Completer<ImageInfo>();
+    final stream = CoverImage(url).resolve(ImageConfiguration.empty);
+    final listener = ImageStreamListener(
+      (info, _) {
+        if (frame.isCompleted) {
+          info.dispose();
+        } else {
+          frame.complete(info);
+        }
+      },
+      onError: (Object err, StackTrace? stack) {
+        if (!frame.isCompleted) frame.completeError(err, stack);
+      },
+    );
+    try {
+      stream.addListener(listener);
+      return await frame.future.timeout(const Duration(seconds: 12));
+    } finally {
+      stream.removeListener(listener);
     }
-    return httpsUrl;
   }
 
   static Future<PreparedArtworkVisual> _computeFromNetwork(String url) async {
+    ImageInfo? info;
     try {
-      final resp = await http
-          .get(
-            Uri.parse(url),
-            headers: const {'User-Agent': 'Mozilla/5.0 FlowMusic/1.1'},
-          )
-          .timeout(const Duration(seconds: 8));
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        return PreparedArtworkVisual(
-          colors: ArtworkColors.fallback,
-          softenedTexture: await fallbackTexture(),
+      info = await imageFrame(url);
+      final src = info.image;
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder).drawImageRect(
+        src,
+        Rect.fromLTWH(0, 0, src.width.toDouble(), src.height.toDouble()),
+        const Rect.fromLTWH(0, 0, 12, 12),
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      final picture = recorder.endRecording();
+      final sample = picture.toImageSync(12, 12);
+      picture.dispose();
+      final ByteData? sampleBytes;
+      try {
+        sampleBytes = await sample.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
         );
+      } finally {
+        sample.dispose();
       }
-
-      final sampleCodec = await ui.instantiateImageCodec(
-        resp.bodyBytes,
-        targetWidth: 12,
-        targetHeight: 12,
-      );
-      final sampleFrame = await sampleCodec.getNextFrame();
-      final sampleBytes = await sampleFrame.image.toByteData(
-        format: ui.ImageByteFormat.rawRgba,
-      );
-      sampleFrame.image.dispose();
-
-      final colors = sampleBytes != null
-          ? _extractColorsFromRgba(sampleBytes.buffer.asUint8List())
-          : ArtworkColors.fallback;
-
-      final texCodec = await ui.instantiateImageCodec(
-        resp.bodyBytes,
-        targetWidth: 192,
-        targetHeight: 192,
-      );
-      final texFrame = await texCodec.getNextFrame();
-      final softened = await _softenImage(texFrame.image, 160, 160);
-      texFrame.image.dispose();
-
+      final colors = sampleBytes == null
+          ? ArtworkColors.fallback
+          : _extractColorsFromRgba(sampleBytes.buffer.asUint8List());
+      final softened = await _softenImage(src, 160, 160);
       _putColorCache(url, colors);
       _putTextureCache(url, softened);
 
@@ -202,6 +215,8 @@ class ArtworkPaletteExtractor {
         colors: ArtworkColors.fallback,
         softenedTexture: await fallbackTexture(),
       );
+    } finally {
+      info?.dispose();
     }
   }
 
@@ -352,7 +367,7 @@ class ArtworkPaletteExtractor {
     _textureCache[key] = image;
     while (_textureCache.length > 18) {
       final oldestKey = _textureCache.keys.first;
-      _textureCache.remove(oldestKey);
+      _textureCache.remove(oldestKey)?.dispose();
     }
   }
 }

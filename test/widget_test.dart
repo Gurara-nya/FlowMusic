@@ -31,30 +31,33 @@ void main() {
   });
 
   group('LyricsParser multi-format tests', () {
-    test('parses NetEase YRC word-synced lyrics with translation and romaji', () {
-      const yrc =
-          '[0,1000](0,500,0)作词 : 某人\n'
-          '[12000,2400](12000,800,0)流(12800,800,0)光(13600,800,0)溢彩';
-      const tlyric = '[00:12.000]Flowing brilliance';
-      const romalrc = '[00:12.000]ryuukou';
+    test(
+      'parses NetEase YRC word-synced lyrics with translation and romaji',
+      () {
+        const yrc =
+            '[0,1000](0,500,0)作词 : 某人\n'
+            '[12000,2400](12000,800,0)流(12800,800,0)光(13600,800,0)溢彩';
+        const tlyric = '[00:12.000]Flowing brilliance';
+        const romalrc = '[00:12.000]ryuukou';
 
-      final parsed = LyricsParser.fromNeteasePayload(
-        yrc: yrc,
-        tlyric: tlyric,
-        romalrc: romalrc,
-      );
+        final parsed = LyricsParser.fromNeteasePayload(
+          yrc: yrc,
+          tlyric: tlyric,
+          romalrc: romalrc,
+        );
 
-      expect(parsed.source, LyricsSourceKind.neteaseYrc);
-      expect(parsed.lines.length, 1);
-      final line = parsed.lines.first;
-      expect(line.text, '流光溢彩');
-      expect(line.isWordSynced, isTrue);
-      expect(line.words.length, 3);
-      expect(line.words[1].progressAt(13200), closeTo(0.5, 0.01));
-      expect(line.translation, 'Flowing brilliance');
-      expect(line.romanization, 'ryuukou');
-      expect(parsed.activeLineIndex(12500), 0);
-    });
+        expect(parsed.source, LyricsSourceKind.neteaseYrc);
+        expect(parsed.lines.length, 1);
+        final line = parsed.lines.first;
+        expect(line.text, '流光溢彩');
+        expect(line.isWordSynced, isTrue);
+        expect(line.words.length, 3);
+        expect(line.words[1].progressAt(13200), closeTo(0.5, 0.01));
+        expect(line.translation, 'Flowing brilliance');
+        expect(line.romanization, 'ryuukou');
+        expect(parsed.activeLineIndex(12500), 0);
+      },
+    );
 
     test('parses AMLL TTML word-synced XML lyrics', () {
       const ttml = '''
@@ -80,49 +83,54 @@ void main() {
   });
 
   group('Continuous spring physics & SteadyTickers tests', () {
-    test('SpringScalar & StepClock preserve velocity and clamp stalled frames', () {
-      final clock = StepClock();
-      expect(clock.advance(Duration.zero), closeTo(1 / 120, 0.0001));
-      // A 500ms stalled frame must be clamped to longestStep (~33.3ms), never exploding
-      expect(
-        clock.advance(const Duration(milliseconds: 500)),
-        closeTo(longestStep.inMicroseconds / 1e6, 0.0001),
-      );
+    test(
+      'SpringScalar & StepClock preserve velocity and clamp stalled frames',
+      () {
+        final clock = StepClock();
+        expect(clock.advance(Duration.zero), 0);
+        expect(clock.advance(const Duration(microseconds: 6944)), .006944);
+        // A 500ms stalled frame must be clamped to longestStep (~33.3ms), never exploding
+        expect(
+          clock.advance(const Duration(milliseconds: 500)),
+          closeTo(longestStep.inMicroseconds / 1e6, 0.0001),
+        );
 
-      final scalar = SpringScalar(-100, 0);
-      for (var i = 0; i < 6; i++) {
-        scalar.step(1 / 60, Springs.layout);
-      }
-      final midX = scalar.x;
-      final midV = scalar.v;
-      expect(midV, greaterThan(50));
+        final scalar = SpringScalar(-100, 0);
+        for (var i = 0; i < 6; i++) {
+          scalar.step(1 / 60, Springs.layout);
+        }
+        final midX = scalar.x;
+        final midV = scalar.v;
+        expect(midV, greaterThan(50));
 
-      // Redirecting target midway adds displacement while keeping exact velocity v
-      scalar.x += 100;
-      expect(scalar.v, equals(midV));
-      expect(scalar.x, closeTo(midX + 100, 0.0001));
-    });
+        // Redirecting target midway adds displacement while keeping exact velocity v
+        scalar.x += 100;
+        expect(scalar.v, equals(midV));
+        expect(scalar.x, closeTo(midX + 100, 0.0001));
+      },
+    );
 
     testWidgets('SpringValue reverses smoothly mid-flight without jumping', (
       tester,
     ) async {
       late SpringValue spring;
-      await tester.pumpWidget(
-        _SpringProbe(
-          onCreated: (s) => spring = s,
-        ),
-      );
+      await tester.pumpWidget(_SpringProbe(onCreated: (s) => spring = s));
 
       spring.target = 1.0;
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 80));
+      expect(spring.value, 0, reason: 'No elapsed vsync time at frame zero');
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
       final midPos = spring.value;
       expect(midPos, greaterThan(0.1));
       expect(midPos, lessThan(0.95));
 
       // Reverse target mid-flight: position stays exact on reversal frame
+      final midVelocity = spring.velocity;
       spring.target = 0.0;
       expect(spring.value, equals(midPos));
+      expect(spring.velocity, midVelocity);
 
       // Next 16ms frame carries forward momentum smoothly without snapping
       await tester.pump(const Duration(milliseconds: 16));
@@ -153,39 +161,40 @@ void main() {
       );
     }
 
-    testWidgets('desktop & mobile tab transitions have zero single-frame jumps', (
-      tester,
-    ) async {
-      final desktop = await FlowTestApp.open(tester, size: FlowTestApp.wide);
-      for (final tab in [
-        FlowTab.explore,
-        FlowTab.library,
-        FlowTab.settings,
-        FlowTab.home,
-      ]) {
-        await desktop.go(tab);
-        desktop.expectSmooth('desktop switch to ${tab.name}');
-      }
-      await desktop.close();
+    testWidgets(
+      'desktop & mobile tab transitions have zero single-frame jumps',
+      (tester) async {
+        final desktop = await FlowTestApp.open(tester, size: FlowTestApp.wide);
+        for (final tab in [
+          FlowTab.explore,
+          FlowTab.library,
+          FlowTab.settings,
+          FlowTab.home,
+        ]) {
+          await desktop.go(tab);
+          desktop.expectSmooth('desktop switch to ${tab.name}');
+        }
+        await desktop.close();
 
-      final mobile = await FlowTestApp.open(
-        tester,
-        size: FlowTestApp.phone,
-        platform: TargetPlatform.android,
-      );
-      expect(find.byType(NavigationDock), findsOneWidget);
-      expect(find.byType(PersistentMiniPlayerHost), findsOneWidget);
-      for (final tab in [
-        FlowTab.explore,
-        FlowTab.library,
-        FlowTab.settings,
-        FlowTab.home,
-      ]) {
-        await mobile.go(tab);
-        mobile.expectSmooth('mobile switch to ${tab.name}');
-      }
-      await mobile.close();
-    });
+        final mobile = await FlowTestApp.open(
+          tester,
+          size: FlowTestApp.phone,
+          platform: TargetPlatform.android,
+        );
+        expect(find.byType(NavigationDock), findsOneWidget);
+        expect(find.byType(PersistentMiniPlayerHost), findsOneWidget);
+        for (final tab in [
+          FlowTab.explore,
+          FlowTab.library,
+          FlowTab.settings,
+          FlowTab.home,
+        ]) {
+          await mobile.go(tab);
+          mobile.expectSmooth('mobile switch to ${tab.name}');
+        }
+        await mobile.close();
+      },
+    );
 
     testWidgets(
       'PersistentMiniPlayerHost zooms smoothly into NowPlayingPage and closes back',

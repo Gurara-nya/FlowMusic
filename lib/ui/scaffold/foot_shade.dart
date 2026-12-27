@@ -29,7 +29,9 @@ class FootShade extends StatelessWidget {
     if (defaultTargetPlatform != TargetPlatform.android) {
       return child;
     }
-    final height = SystemButtons.heightOf(context);
+    final height = MediaQuery.paddingOf(context).bottom == 0
+        ? 0.0
+        : SystemButtons.heightOf(context);
     final page = SurfaceLevel.page.colorOf(context.colorScheme);
     return Stack(
       fit: StackFit.passthrough,

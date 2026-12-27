@@ -6,6 +6,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/liquid_glass.dart' show LiquidGlassFade;
 
+part 'motion_layers.dart';
+
 /// How a spring pulls: [stiffness] sets the pace, [ratio] below 1 overshoots.
 class SpringSpec {
   const SpringSpec(this.stiffness, this.ratio);
@@ -16,19 +18,31 @@ class SpringSpec {
 
 abstract final class Springs {
   /// Cards and rows finding their new place.
-  static const layout = SpringSpec(230, 0.84);
+  static const layout = SpringSpec(186, .84);
 
   /// Marks and badges that may bounce.
-  static const lively = SpringSpec(300, 0.66);
+  static const lively = SpringSpec(238, .71);
 
   /// Sizes that carry other content along, which must not overshoot.
-  static const size = SpringSpec(320, 1);
+  static const size = SpringSpec(235, .98);
 
   /// Opacity and color.
   static const fade = SpringSpec(420, 1);
 
   /// A page or a pane crossing the window.
-  static const page = SpringSpec(260, 0.9);
+  static const page = SpringSpec(110, .85);
+
+  /// A page keeps its weight long enough for the eye to follow its lens.
+  static const transition = SpringSpec(155, .92);
+
+  /// One surface crosses the whole viewport. A soft overtravel is used
+  /// only by the sleeve and the glass after the mask reaches an endpoint.
+  static const player = SpringSpec(49, .785);
+  static const landing = SpringSpec(625, 1);
+
+  /// A lost pointer restores the origin without bouncing past it.
+  static const cancel = SpringSpec(162, 1);
+  static const menuDurationScale = 1.30;
 }
 
 /// A render object that fades children as it paints them, so that nothing in
@@ -50,10 +64,9 @@ class StepClock {
   double advance(Duration elapsed) {
     final last = _last;
     _last = elapsed;
-    if (last == null) {
-      return 1 / 120;
-    }
-    final step = (elapsed - last).inMicroseconds;
+    // A ticker starts at its own time origin. Do not insert a phantom
+    // 120 Hz frame on 60/90/144 Hz displays or after a reversal.
+    final step = (elapsed - (last ?? Duration.zero)).inMicroseconds;
     return step.clamp(0, longestStep.inMicroseconds) / 1e6;
   }
 }
@@ -100,6 +113,18 @@ class SpringScalar {
     v = 0;
   }
 
+  /// First zero of a damped oscillator. An exact handoff avoids stretching
+  /// the rebound by one display frame at lower refresh rates.
+  double _crossing(SpringSpec spring) {
+    if (spring.ratio >= 1) return double.infinity;
+    if (x == 0) return 0;
+    final omega = math.sqrt(spring.stiffness);
+    final decay = spring.ratio * omega;
+    final frequency = math.sqrt(spring.stiffness - decay * decay);
+    final phase = math.atan2(-x * frequency, v + x * decay);
+    return (phase < 0 ? phase + math.pi : phase) / frequency;
+  }
+
   /// Advances by [dt] seconds; true while still moving.
   bool step(double dt, SpringSpec spec, {double epsilon = 0.05}) {
     if (isAtRest) {
@@ -140,12 +165,18 @@ class SpringValue extends ChangeNotifier implements ValueListenable<double> {
     required TickerProvider vsync,
     required double value,
     this.spring = Springs.fade,
+    this.landing,
     this.epsilon = 0.001,
   }) : _target = value {
     _ticker = vsync.createTicker(_tick);
   }
 
   final SpringSpec spring;
+
+  /// Optional shorter, critically damped response once the object arrives.
+  final SpringSpec? landing;
+  SpringSpec? _response;
+  double _toLanding = double.infinity;
   final double epsilon;
   final _clock = StepClock();
   final _offset = SpringScalar();
@@ -160,11 +191,23 @@ class SpringValue extends ChangeNotifier implements ValueListenable<double> {
 
   /// Heads for [value] from where it is, at the speed it has.
   set target(double value) {
-    if (value == _target) {
-      return;
-    }
+    settle(value);
+  }
+
+  double get velocity => _offset.v;
+  bool get moving => _ticker.isActive;
+
+  /// Hand off a gesture without losing its last velocity. A second command
+  /// with no explicit velocity continues the trajectory that's on screen.
+  void settle(double value, {double? velocity, SpringSpec? response}) {
+    if (value == _target && velocity == null && response == null) return;
+    _response = response;
+    if (velocity != null) _offset.v = velocity;
     _offset.x += _target - value;
     _target = value;
+    _toLanding = landing != null && response == null
+        ? _offset._crossing(spring)
+        : double.infinity;
     if (!_ticker.isActive) {
       _clock.reset();
       _ticker.start();
@@ -173,20 +216,25 @@ class SpringValue extends ChangeNotifier implements ValueListenable<double> {
 
   /// Is at [value] at once, for a change nobody sees.
   void jumpTo(double value) {
+    final changed = this.value != value;
     _offset.stop();
     _ticker.stop();
-    if (value != _target) {
-      _target = value;
-      notifyListeners();
-    }
+    _target = value;
+    if (changed) notifyListeners();
   }
 
   void _tick(Duration elapsed) {
-    final moving = _offset.step(
-      _clock.advance(elapsed),
-      spring,
-      epsilon: epsilon,
-    );
+    var dt = _clock.advance(elapsed);
+    if (_toLanding <= dt) {
+      _offset.step(_toLanding, spring, epsilon: 0);
+      _offset.x = 0;
+      dt -= _toLanding;
+      _response = landing;
+      _toLanding = double.infinity;
+    } else {
+      _toLanding -= dt;
+    }
+    final moving = _offset.step(dt, _response ?? spring, epsilon: epsilon);
     if (!moving) {
       _ticker.stop();
     }
@@ -542,14 +590,22 @@ class _RenderSpringSize extends RenderProxyBox {
 /// [child] at [opacity], as [Opacity] shows it, but that glass in it goes on
 /// showing what lies behind.
 class Fade extends StatelessWidget {
-  const Fade({super.key, required this.opacity, this.child});
+  const Fade({super.key, required this.opacity, this.child}) : _optical = true;
+
+  /// A label, icon or precomposited image can inherit alpha directly. Keep
+  /// the optical path for glass which must see past the fading container.
+  const Fade.content({super.key, required this.opacity, this.child})
+    : _optical = false;
+
+  final bool _optical;
 
   final double opacity;
   final Widget? child;
 
   @override
-  Widget build(BuildContext context) =>
-      LiquidGlassFade(opacity: AlwaysStoppedAnimation(opacity), child: child);
+  Widget build(BuildContext context) => _optical
+      ? LiquidGlassFade(opacity: AlwaysStoppedAnimation(opacity), child: child)
+      : Opacity(opacity: opacity, child: child);
 }
 
 /// Opens and closes [child] along [axis] while it fades; the child stays in
@@ -714,6 +770,7 @@ class SpringSwap extends StatelessWidget {
     this.alignment = AlignmentDirectional.topStart,
     this.duration = const Duration(milliseconds: 260),
     this.resizes = true,
+    this.fadeThrough = false,
     this.axis = Axis.vertical,
     this.lift = 0,
     required this.child,
@@ -724,6 +781,7 @@ class SpringSwap extends StatelessWidget {
 
   /// Off where the parent gives a fixed size.
   final bool resizes;
+  final bool fadeThrough;
 
   /// What of its size may change: its width where things stand beside it.
   final Axis axis;
@@ -734,26 +792,11 @@ class SpringSwap extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final still = MediaQuery.disableAnimationsOf(context);
-    final switcher = AnimatedSwitcher(
-      duration: still ? Duration.zero : duration,
-      switchInCurve: const Interval(0.25, 1, curve: Curves.easeOutCubic),
-      switchOutCurve: const Interval(0.45, 1, curve: Curves.easeInCubic),
-      transitionBuilder: (child, animation) => FadeTransition(
-        opacity: animation,
-        child: lift == 0
-            ? child
-            : AnimatedBuilder(
-                animation: animation,
-                builder: (_, child) => Transform.translate(
-                  offset: Offset(0, lift * (1 - animation.value)),
-                  child: child,
-                ),
-                child: child,
-              ),
-      ),
-      layoutBuilder: (current, previous) =>
-          _SwapStack(alignment: alignment, children: [...previous, ?current]),
+    final switcher = _MotionSwap(
+      duration: duration,
+      alignment: alignment,
+      lift: lift,
+      fadeThrough: fadeThrough,
       child: child,
     );
     return resizes
@@ -844,31 +887,52 @@ class SwapText extends StatelessWidget {
   );
 }
 
-/// Takes the size of the last child, the one that stays. Those on their way
-/// out keep the size and the state they had and hold nothing to it.
+/// Measure and hit-test the selected slot without changing paint order.
+/// Reversing a swap keeps both elements, positions and opacity continuous.
 class _SwapStack extends MultiChildRenderObjectWidget {
-  const _SwapStack({required this.alignment, super.children});
+  const _SwapStack({
+    required this.alignment,
+    required this.active,
+    super.children,
+  });
+  final int active;
 
   final AlignmentGeometry alignment;
 
   @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderSwapStack(alignment.resolve(Directionality.maybeOf(context)));
+  RenderObject createRenderObject(BuildContext context) => _RenderSwapStack(
+    alignment.resolve(Directionality.maybeOf(context)),
+    active,
+  );
 
   @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderSwapStack renderObject,
-  ) => renderObject.alignment = alignment.resolve(
-    Directionality.maybeOf(context),
-  );
+  void updateRenderObject(BuildContext context, _RenderSwapStack renderObject) {
+    renderObject
+      ..alignment = alignment.resolve(Directionality.maybeOf(context))
+      ..active = active;
+  }
 }
 
 class _RenderSwapStack extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, MultiChildLayoutParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, MultiChildLayoutParentData> {
-  _RenderSwapStack(this._alignment);
+  _RenderSwapStack(this._alignment, this._active);
+  int _active;
+  set active(int value) {
+    if (_active == value) return;
+    _active = value;
+    markNeedsLayout();
+    markNeedsSemanticsUpdate();
+  }
+
+  RenderBox? get selected {
+    var box = firstChild;
+    for (var i = 0; i < _active && box != null; i++) {
+      box = childAfter(box);
+    }
+    return box;
+  }
 
   Alignment _alignment;
   set alignment(Alignment value) {
@@ -887,23 +951,23 @@ class _RenderSwapStack extends RenderBox
 
   @override
   double computeMinIntrinsicWidth(double height) =>
-      lastChild?.getMinIntrinsicWidth(height) ?? 0;
+      selected?.getMinIntrinsicWidth(height) ?? 0;
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
-      lastChild?.getMaxIntrinsicWidth(height) ?? 0;
+      selected?.getMaxIntrinsicWidth(height) ?? 0;
 
   @override
   double computeMinIntrinsicHeight(double width) =>
-      lastChild?.getMinIntrinsicHeight(width) ?? 0;
+      selected?.getMinIntrinsicHeight(width) ?? 0;
 
   @override
   double computeMaxIntrinsicHeight(double width) =>
-      lastChild?.getMaxIntrinsicHeight(width) ?? 0;
+      selected?.getMaxIntrinsicHeight(width) ?? 0;
 
   @override
   double? computeDistanceToActualBaseline(TextBaseline baseline) {
-    final child = lastChild;
+    final child = selected;
     final distance = child?.getDistanceToActualBaseline(baseline);
     return distance == null
         ? null
@@ -913,7 +977,7 @@ class _RenderSwapStack extends RenderBox
 
   @override
   Size computeDryLayout(BoxConstraints constraints) => constraints.constrain(
-    lastChild?.getDryLayout(constraints.loosen()) ?? Size.zero,
+    selected?.getDryLayout(constraints.loosen()) ?? Size.zero,
   );
 
   @override
@@ -922,7 +986,7 @@ class _RenderSwapStack extends RenderBox
     for (var child = firstChild; child != null; child = childAfter(child)) {
       child.layout(loose, parentUsesSize: true);
     }
-    size = constraints.constrain(lastChild?.size ?? Size.zero);
+    size = constraints.constrain(selected?.size ?? Size.zero);
     for (var child = firstChild; child != null; child = childAfter(child)) {
       (child.parentData! as MultiChildLayoutParentData).offset = _alignment
           .alongOffset(size - child.size as Offset);
@@ -931,7 +995,7 @@ class _RenderSwapStack extends RenderBox
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    final child = lastChild;
+    final child = selected;
     return child != null &&
         result.addWithPaintOffset(
           offset: (child.parentData! as MultiChildLayoutParentData).offset,
@@ -943,7 +1007,7 @@ class _RenderSwapStack extends RenderBox
 
   @override
   void visitChildrenForSemantics(RenderObjectVisitor visitor) {
-    if (lastChild case final child?) {
+    if (selected case final child?) {
       visitor(child);
     }
   }

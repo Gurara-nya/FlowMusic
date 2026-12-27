@@ -23,12 +23,16 @@ abstract final class MusicGlyphs {
   /// Explore compass.
   static const explore = Glyph([
     GlyphCircle(12, 12, 8.8),
-    GlyphPolyline([
-      GlyphVertex(15.8, 8.2, 0.5),
-      GlyphVertex(13.6, 13.6, 0.6),
-      GlyphVertex(8.2, 15.8, 0.5),
-      GlyphVertex(10.4, 10.4, 0.6),
-    ], closed: true, role: GlyphRole.detail),
+    GlyphPolyline(
+      [
+        GlyphVertex(15.8, 8.2, 0.5),
+        GlyphVertex(13.6, 13.6, 0.6),
+        GlyphVertex(8.2, 15.8, 0.5),
+        GlyphVertex(10.4, 10.4, 0.6),
+      ],
+      closed: true,
+      role: GlyphRole.detail,
+    ),
   ]);
 
   /// Music library stacked records/albums.
@@ -179,15 +183,15 @@ abstract final class MusicGlyphs {
 
   /// 3D Cover Flow carousel stack.
   static const coverFlow = Glyph([
-    GlyphBox(7.2, 5.2, 16.8, 18.8, 2.4),
+    GlyphBox(7.6, 4.5, 16.4, 19.5, 2.2, role: GlyphRole.line),
     GlyphPolyline([
-      GlyphVertex(4.2, 7.2),
-      GlyphVertex(4.2, 16.8),
-    ], role: GlyphRole.detail),
+      GlyphVertex(3.5, 7),
+      GlyphVertex(3.5, 17),
+    ], role: GlyphRole.line),
     GlyphPolyline([
-      GlyphVertex(19.8, 7.2),
-      GlyphVertex(19.8, 16.8),
-    ], role: GlyphRole.detail),
+      GlyphVertex(20.5, 7),
+      GlyphVertex(20.5, 17),
+    ], role: GlyphRole.line),
   ]);
 
   /// Repeat loop.
@@ -197,7 +201,10 @@ abstract final class MusicGlyphs {
       GlyphVertex(19.8, 7.2, 0.4),
       GlyphVertex(17, 10.0),
     ], role: GlyphRole.line),
-    GlyphPath('M4.5 11.2V9.2C4.5 8.1 5.4 7.2 6.5 7.2H19.4', role: GlyphRole.line),
+    GlyphPath(
+      'M4.5 11.2V9.2C4.5 8.1 5.4 7.2 6.5 7.2H19.4',
+      role: GlyphRole.line,
+    ),
     GlyphPolyline([
       GlyphVertex(7, 19.5),
       GlyphVertex(4.2, 16.8, 0.4),
@@ -216,7 +223,10 @@ abstract final class MusicGlyphs {
       GlyphVertex(19.8, 7.2, 0.4),
       GlyphVertex(17, 10.0),
     ], role: GlyphRole.line),
-    GlyphPath('M4.5 11.2V9.2C4.5 8.1 5.4 7.2 6.5 7.2H19.4', role: GlyphRole.line),
+    GlyphPath(
+      'M4.5 11.2V9.2C4.5 8.1 5.4 7.2 6.5 7.2H19.4',
+      role: GlyphRole.line,
+    ),
     GlyphPath(
       'M19.5 12.8V14.8C19.5 15.9 18.6 16.8 17.5 16.8H4.6',
       role: GlyphRole.line,
@@ -264,7 +274,10 @@ abstract final class MusicGlyphs {
       GlyphVertex(8.2, 14.4, 0.6),
       GlyphVertex(4.5, 14.4, 0.8),
     ], closed: true),
-    GlyphPath('M15.8 9.0C17.1 10.4 17.1 13.6 15.8 15.0', role: GlyphRole.detail),
+    GlyphPath(
+      'M15.8 9.0C17.1 10.4 17.1 13.6 15.8 15.0',
+      role: GlyphRole.detail,
+    ),
     GlyphPath('M18.4 6.8C20.5 9.6 20.5 14.4 18.4 17.2', role: GlyphRole.detail),
   ]);
 

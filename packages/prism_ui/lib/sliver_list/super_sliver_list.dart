@@ -31,6 +31,11 @@ import 'render_object.dart';
 class ListController {
   bool get isAttached => _delegate != null;
 
+  /// Query the list's extent estimates without moving the scrollbar. Clients
+  /// that own a continuous scroll simulation can retarget it in place.
+  double? offsetForItem(int index, {required double alignment}) =>
+      _delegate?.getOffsetToReveal(index, alignment);
+
   void jumpToItem({
     required int index,
     required ScrollController scrollController,

@@ -141,7 +141,8 @@ class Track {
   bool get isVipTrack => fee == 1 || fee == 4;
 
   String get formattedDuration {
-    final totalSec = (durationMs / 1000).round();
+    // Match the transport's elapsed second and total duration.
+    final totalSec = durationMs ~/ 1000;
     final m = totalSec ~/ 60;
     final s = totalSec % 60;
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 
 import '../models/lyric_models.dart';
@@ -17,6 +18,11 @@ class AmllLyricsClient {
     'https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/',
   ];
 
+  static ParsedLyrics? _parse(List<int> bytes) {
+    final xml = utf8.decode(bytes, allowMalformed: true);
+    return xml.contains('<tt') ? LyricsParser.fromAmllTtml(xml) : null;
+  }
+
   Future<ParsedLyrics?> fetchForNeteaseId(Track track) async {
     if (track.id <= 0) return null;
     for (final base in _mirrors) {
@@ -33,9 +39,11 @@ class AmllLyricsClient {
             .timeout(const Duration(seconds: 4));
 
         if (resp.statusCode >= 200 && resp.statusCode < 300) {
-          final xml = utf8.decode(resp.bodyBytes, allowMalformed: true);
-          if (!xml.contains('<tt')) continue;
-          final parsed = LyricsParser.fromAmllTtml(xml);
+          final parsed = await compute(
+            _parse,
+            resp.bodyBytes,
+            debugLabel: 'music.ttml',
+          );
           if (parsed != null && !parsed.isEmpty) {
             return parsed;
           }

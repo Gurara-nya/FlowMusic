@@ -200,9 +200,16 @@ class ScaffoldState extends State<Scaffold> with TickerProviderStateMixin {
   }
 
   void _handleToSearch() {
-    _textController.clear();
-    _searchOrigin.value = _measureSearchOrigin();
-    _updateSearchState((state) => state?.withQuery(''));
+    // Re-opening a closing search uses the measured resting anchor. A
+    // moving droplet is neither the field nor the final toolbar button.
+    if (!_searchMotion.isAnimating || _searchOrigin.value == null) {
+      _textController.clear();
+      _searchOrigin.value = _measureSearchOrigin();
+    }
+    _updateSearchState((state) => state?.withQuery(_textController.text));
+    if (_textController.text.isNotEmpty) {
+      _appBarState.value?.onSearch(_textController.text);
+    }
     _moveSearch(open: true);
     // The field's autofocus yields to any focus already in the page's scope.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -508,6 +515,7 @@ class ScaffoldState extends State<Scaffold> with TickerProviderStateMixin {
                   ),
                 )
               : PopupAnchor(
+                  durationScale: Springs.menuDurationScale,
                   placement: PopupPlacement.overAnchorStart,
                   bare: true,
                   targetBuilder: (open) => _TitleMenuButton(
@@ -793,7 +801,7 @@ class ScaffoldState extends State<Scaffold> with TickerProviderStateMixin {
                   _leadingUnderSearch,
                 ),
           // The leading slot already trails its button by a margin.
-          titleSpacing: leading == null ? null : 0,
+          titleSpacing: leading == null ? context.listInsets.margin : 0,
           title: underField(
             leading == null || isCompact
                 ? besideField(_buildTitle(compact: compactTitle))

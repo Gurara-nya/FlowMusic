@@ -1,7 +1,7 @@
 #version 460 core
 #include <flutter/runtime_effect.glsl>
 
-// Float uniforms (indices 0..14)
+// Float uniforms (indices 0..38)
 uniform vec2 uSize;          // 0, 1
 uniform float uTime;         // 2
 uniform float uDarkness;     // 3  (1.0 = dark, 0.0 = light)
@@ -12,6 +12,14 @@ uniform float uMelody;       // 7  (0..1 melodic level)
 uniform float uDetail;       // 8  (0..1 high-freq ripple)
 uniform vec4 uBandsLow;      // 9, 10, 11, 12  (bands 0..3)
 uniform vec2 uBandsHigh;     // 13, 14         (bands 4..5)
+
+// Frame-constant center.xy and (cos, sin) of each lens (15..38)
+uniform vec4 uLens0;
+uniform vec4 uLens1;
+uniform vec4 uLens2;
+uniform vec4 uLens3;
+uniform vec4 uLens4;
+uniform vec4 uLens5;
 
 // Image samplers (accessed globally so both Impeller and SkSL compile cleanly)
 uniform sampler2D uCurrent;
@@ -29,13 +37,13 @@ float lowSwell() {
   return uBandsLow.x * 0.6 + uBandsLow.y * 0.4;
 }
 
-vec2 spotHome(int i) {
-  if (i == 0) return vec2(0.24, 0.82);
-  if (i == 1) return vec2(0.78, 0.76);
-  if (i == 2) return vec2(0.30, 0.48);
-  if (i == 3) return vec2(0.72, 0.42);
-  if (i == 4) return vec2(0.46, 0.20);
-  return vec2(0.82, 0.14);
+vec4 lensTransform(int i) {
+  if (i == 0) return uLens0;
+  if (i == 1) return uLens1;
+  if (i == 2) return uLens2;
+  if (i == 3) return uLens3;
+  if (i == 4) return uLens4;
+  return uLens5;
 }
 
 float spotRadius(int i) {
@@ -73,17 +81,6 @@ float spotLevel(int i) {
   return uBandsHigh.y;
 }
 
-vec2 spotCenter(int i, float level) {
-  float phase = float(i) * 1.7;
-  vec2 home = spotHome(i);
-  vec2 diff = home - vec2(0.5);
-  float len = max(length(diff), 0.001);
-  vec2 outward = diff / len;
-  return home
-      + vec2(sin(uTime * 0.07 + phase), cos(uTime * 0.06 + phase * 1.3)) * 0.07
-      + outward * level * 0.12;
-}
-
 vec2 spotLensUV(vec2 screenUV) {
   float minSide = max(min(uSize.x, uSize.y), 1.0);
   vec2 aspect = uSize / minSide;
@@ -93,12 +90,19 @@ vec2 spotLensUV(vec2 screenUV) {
   for (int i = 0; i < 6; i++) {
     float level = spotLevel(i);
     if (level > 0.001) {
-      vec2 delta = (screenUV - spotCenter(i, level)) * aspect;
-      vec2 local = rotatePoint(delta, uTime * 0.05 + float(i) * 1.1);
+      vec4 lens = lensTransform(i);
+      vec2 delta = (screenUV - lens.xy) * aspect;
+      vec2 quarter = vec2(delta.y, -delta.x);
+      vec2 local = delta * lens.z + quarter * lens.w;
       local *= vec2(1.0 / (1.0 + level * 0.60), 1.0 + level * 0.20);
       float radius = spotRadius(i) * (0.9 + level * 0.15);
       float falloff = exp(-dot(local, local) / (radius * radius)) * level;
-      vec2 twisted = rotatePoint(delta, spotTwist(i) * falloff);
+      // |a| <= .336. Taylor error < 0.000002 for both components.
+      float a = spotTwist(i) * falloff;
+      float aa = a * a;
+      float c = 1.0 + aa * (-0.5 + aa / 24.0);
+      float s = a * (1.0 + aa * (-1.0 / 6.0 + aa / 120.0));
+      vec2 twisted = delta * c + quarter * s;
       float weight = falloff * spotLens(i);
       shift += (twisted * (1.0 - weight) - delta) / aspect;
       pull += weight;
@@ -184,7 +188,7 @@ void main() {
   }
 
   float luminance = dot(color, vec3(0.299, 0.587, 0.114));
-  color = clamp(luminance + (color - luminance) * 1.65, 0.0, 1.0);
+  color = clamp(luminance + (color - luminance) * mix(1.4, 0.92, uDarkness), 0.0, 1.0);
 
   color *= mix(0.96, 0.72, uDarkness);
   float peak = max(color.r, max(color.g, color.b));
@@ -200,6 +204,10 @@ void main() {
   float edgeShade = smoothstep(0.28, 0.75, length(screenUV - 0.5)) * (0.10 * uDarkness);
   color *= (1.0 - bottomShade - edgeShade);
 
+  // Leave the music's color and six optical lenses in motion, but limit
+  // their contribution behind the lyrics even with a near-white cover.
+  vec3 graphite = vec3(0.067, 0.076, 0.093);
+  color = mix(color, graphite + 0.32 * color, uDarkness);
   float noise = fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715)))) - 0.5;
   color = clamp(max(color, vec3(0.015)) + noise / 255.0, 0.0, 1.0);
 

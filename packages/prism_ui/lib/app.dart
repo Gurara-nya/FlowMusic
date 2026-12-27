@@ -46,6 +46,7 @@ class PrismApp extends StatefulWidget {
     this.maxTextScale = double.infinity,
     this.liquidGlass,
     this.liquidGlassFrost,
+    this.localGlassContrast = false,
     this.emojiFont,
     this.stackedBanners = false,
     this.bannerTopInset = 0,
@@ -75,6 +76,7 @@ class PrismApp extends StatefulWidget {
 
   /// Null draws no glass.
   final LiquidGlassQuality? liquidGlass;
+  final bool localGlassContrast;
 
   /// How far the glass is ground, as [LiquidGlassStyle.frosted] takes it; null
   /// leaves it clear.
@@ -154,6 +156,7 @@ class _PrismAppState extends State<PrismApp> {
             child: LiquidGlassScope(
               enabled: glass != null,
               quality: glass ?? LiquidGlassQuality.standard,
+              localContrast: widget.localGlassContrast,
               child: LiquidGlassHost(
                 enabled: glass != null,
                 frost: widget.liquidGlassFrost,

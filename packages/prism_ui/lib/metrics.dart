@@ -38,11 +38,11 @@ const footnoteGlyphSize = 14.0;
 /// iOS 27 sets these by the width of the view a list spans, not the list's.
 @immutable
 class ListInsets {
-  const ListInsets._({required this.margin, required this.leading});
+  const ListInsets({required this.margin, required this.leading});
 
-  static const compact = ListInsets._(margin: 16, leading: 16);
-  static const regular = ListInsets._(margin: 20, leading: 16);
-  static const wide = ListInsets._(margin: 20, leading: 20);
+  static const compact = ListInsets(margin: 16, leading: 16);
+  static const regular = ListInsets(margin: 20, leading: 16);
+  static const wide = ListInsets(margin: 20, leading: 20);
 
   final double margin;
 

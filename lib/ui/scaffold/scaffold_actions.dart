@@ -288,6 +288,7 @@ class _OverflowMenuButton extends StatelessWidget {
     // An action that is on, such as a filter, would go unnoticed in here.
     final hidesChoice = items.any((item) => item.checked ?? false);
     return PopupAnchor(
+      durationScale: Springs.menuDurationScale,
       targetBuilder: (open) => AppBarActionButton(
         data: IconButtonData(
           glyph: Glyphs.more,

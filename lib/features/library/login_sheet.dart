@@ -158,11 +158,8 @@ class _NeteaseLoginSheetState extends ConsumerState<NeteaseLoginSheet> {
           ),
           child: Column(
             children: [
-              SegmentedControl<bool>(
-                segments: const [
-                  (false, '扫码登录'),
-                  (true, 'Cookie 登录'),
-                ],
+              ChoiceBar<bool>(
+                segments: const [(false, '扫码登录'), (true, 'Cookie 登录')],
                 value: _useCookieTab,
                 onChanged: (v) => setState(() => _useCookieTab = v),
               ),
@@ -187,7 +184,7 @@ class _NeteaseLoginSheetState extends ConsumerState<NeteaseLoginSheet> {
         DecoratedBox(
           decoration: ShapeDecoration(
             color: const Color(0xFFFFFFFF),
-            shape: AppShape.all(24),
+            shape: AppShape.all(FlowRadius.card),
             shadows: const [
               BoxShadow(
                 color: Color(0x26000000),
@@ -245,7 +242,7 @@ class _NeteaseLoginSheetState extends ConsumerState<NeteaseLoginSheet> {
         DecoratedBox(
           decoration: ShapeDecoration(
             color: SurfaceLevel.card.colorOf(colorScheme),
-            shape: AppShape.all(18),
+            shape: AppShape.all(FlowRadius.row),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),

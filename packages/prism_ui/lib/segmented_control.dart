@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/card_surface.dart';
 import 'package:prism_ui/context.dart';
 import 'package:prism_ui/lens_content.dart';
+import 'package:prism_ui/icons/icons.dart' show Glyph, GlyphIcon, GlyphPainter;
 import 'package:prism_ui/liquid_glass.dart';
 import 'package:prism_ui/metrics.dart';
 import 'package:prism_ui/press_surface.dart';
@@ -67,7 +68,18 @@ class SegmentedControl<T> extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.track,
-  });
+    this.glyphs,
+    this.thumbColor,
+    this.labelStyle,
+    this.selectedInk,
+  }) : assert(glyphs == null || glyphs.length == segments.length);
+
+  /// Optional leading glyphs must be drawn both on the track and in the
+  /// refracting lens. Both use the same text measurements and 20 point inset.
+  final List<Glyph>? glyphs;
+  final Color? thumbColor;
+  final Color? selectedInk;
+  final TextStyle? labelStyle;
 
   final List<(T, String)> segments;
   final T value;
@@ -182,6 +194,7 @@ class _SegmentedControlState<T> extends State<SegmentedControl<T>>
       scaler,
       direction,
       _segmentWidth,
+      widget.glyphs != null,
       for (final (_, label) in widget.segments) label,
     ];
     if (!listEquals(inputs, _labelInputs)) {
@@ -195,7 +208,13 @@ class _SegmentedControlState<T> extends State<SegmentedControl<T>>
             ellipsis: '…',
             textScaler: scaler,
             textDirection: direction,
-          )..layout(maxWidth: _segmentWidth),
+          )..layout(
+            maxWidth: math.max(
+              0,
+              _segmentWidth -
+                  (widget.glyphs == null || _segmentWidth < 44 ? 0 : 20),
+            ),
+          ),
       ];
     }
     return _labels;
@@ -333,13 +352,15 @@ class _SegmentedControlState<T> extends State<SegmentedControl<T>>
     final segments = widget.segments;
     final count = segments.length;
     final index = _indexOf(widget.value);
-    final regular = AppTextStyle.subheadline
-        .of(context)
-        .toTabular
-        .copyWith(color: colorScheme.onSurfaceVariant);
+    final regular =
+        widget.labelStyle ??
+        AppTextStyle.subheadline
+            .of(context)
+            .toTabular
+            .copyWith(color: colorScheme.onSurfaceVariant);
     final chosen = regular.copyWith(
-      color: colorScheme.onPrimary,
-      fontWeight: FontWeight.w500,
+      color: widget.selectedInk ?? colorScheme.onPrimary,
+      fontWeight: widget.labelStyle?.fontWeight ?? FontWeight.w500,
     );
 
     return ControlBox(
@@ -382,7 +403,7 @@ class _SegmentedControlState<T> extends State<SegmentedControl<T>>
               child: _stack(
                 regular: regular,
                 labels: labels,
-                restingInk: colorScheme.onPrimary,
+                restingInk: widget.selectedInk ?? colorScheme.onPrimary,
                 glassInk: colorScheme.onSurface,
                 shown: index >= 0,
               ),
@@ -412,11 +433,15 @@ class _SegmentedControlState<T> extends State<SegmentedControl<T>>
               padding: const EdgeInsets.all(_inset),
               child: Row(
                 children: [
-                  for (final (option, label) in widget.segments)
+                  for (final (index, (option, label))
+                      in widget.segments.indexed)
                     Expanded(
                       child: _Segment(
                         selected: option == widget.value,
                         label: label,
+                        glyph: _segmentWidth < 44
+                            ? null
+                            : widget.glyphs?[index],
                         style: regular,
                         onPressed: () => widget.onChanged(option),
                       ),
@@ -434,7 +459,7 @@ class _SegmentedControlState<T> extends State<SegmentedControl<T>>
               return Positioned.fromRect(
                 rect: _lens,
                 child: RepaintBoundary(
-                  child: lift == 0 ? const _Thumb() : _Thumb(glassLift: lift),
+                  child: _Thumb(glassLift: lift, color: widget.thumbColor),
                 ),
               );
             },
@@ -450,6 +475,7 @@ class _SegmentedControlState<T> extends State<SegmentedControl<T>>
                     (restingInk, glassInk),
                     _glass,
                     labels,
+                    _segmentWidth < 44 ? null : widget.glyphs,
                     _segmentWidth,
                     _rtl,
                     _frame,
@@ -505,12 +531,14 @@ class _Segment extends StatefulWidget {
   const _Segment({
     required this.selected,
     required this.label,
+    required this.glyph,
     required this.style,
     required this.onPressed,
   });
 
   final bool selected;
   final String label;
+  final Glyph? glyph;
   final TextStyle style;
   final VoidCallback onPressed;
 
@@ -576,11 +604,22 @@ class _SegmentState extends State<_Segment>
             animation: _opacity,
             builder: (context, child) =>
                 Opacity(opacity: _opacity.value.clamp(0.0, 1.0), child: child),
-            child: Text(
-              widget.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: widget.style,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.glyph != null) ...[
+                  GlyphIcon(widget.glyph!, size: 15, color: widget.style.color),
+                  const SizedBox(width: 5),
+                ],
+                Flexible(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: widget.style,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -596,6 +635,7 @@ class _LensLabels extends CustomPainter {
     this.inks,
     this.glass,
     this.labels,
+    this.glyphs,
     this.segmentWidth,
     this.rtl,
     Listenable repaint,
@@ -606,6 +646,7 @@ class _LensLabels extends CustomPainter {
   final (Color, Color) inks;
   final bool glass;
   final List<TextPainter> labels;
+  final List<Glyph>? glyphs;
   final double segmentWidth;
   final bool rtl;
 
@@ -624,8 +665,27 @@ class _LensLabels extends CustomPainter {
         );
       }
       final center = _inset + (index + 0.5) * segmentWidth;
-      final left = (rtl ? size.width - center : center) - label.width / 2;
-      label.paint(canvas, Offset(left, (size.height - label.height) / 2));
+      final glyph = glyphs?[index];
+      final extra = glyph == null ? 0.0 : 20.0;
+      final left =
+          (rtl ? size.width - center : center) - (label.width + extra) / 2;
+      if (glyph != null) {
+        canvas.save();
+        canvas.translate(
+          rtl ? left + label.width + 5 : left,
+          (size.height - 15) * .5,
+        );
+        GlyphPainter(
+          glyph: glyph,
+          fill: 0,
+          color: color,
+        ).paint(canvas, const Size.square(15));
+        canvas.restore();
+      }
+      label.paint(
+        canvas,
+        Offset(left + (rtl ? 0 : extra), (size.height - label.height) * .5),
+      );
     }
     canvas.restore();
   }
@@ -634,6 +694,7 @@ class _LensLabels extends CustomPainter {
   bool shouldRepaint(_LensLabels oldDelegate) =>
       oldDelegate.inks != inks ||
       oldDelegate.glass != glass ||
+      !listEquals(oldDelegate.glyphs, glyphs) ||
       oldDelegate.labels != labels ||
       oldDelegate.segmentWidth != segmentWidth ||
       oldDelegate.rtl != rtl;
@@ -657,7 +718,8 @@ class _Track extends StatelessWidget {
 }
 
 class _Thumb extends StatelessWidget {
-  const _Thumb({this.glassLift = 0});
+  const _Thumb({required this.glassLift, this.color});
+  final Color? color;
 
   final double glassLift;
 
@@ -667,7 +729,7 @@ class _Thumb extends StatelessWidget {
     return IgnorePointer(
       child: LensGlass(
         lift: glassLift,
-        fill: colorScheme.primary,
+        fill: color ?? colorScheme.primary,
         // The lens's parting of colors shows as blotches where the track's
         // edges bend around its corners.
         dispersion: 0,

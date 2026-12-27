@@ -9,8 +9,11 @@ class ViewScope extends InheritedModel<ViewScopeAspect> {
     required this.size,
     required this.isMobile,
     this.windowControls = Size.zero,
+    ListInsets? listInsets,
     required super.child,
-  });
+  }) : _listInsets = listInsets;
+
+  final ListInsets? _listInsets;
 
   final Size size;
   final bool isMobile;
@@ -45,7 +48,7 @@ class ViewScope extends InheritedModel<ViewScopeAspect> {
         aspect: ViewScopeAspect.listInsets,
       )?.listInsets;
 
-  ListInsets get listInsets => ListInsets.forWidth(size.width);
+  ListInsets get listInsets => _listInsets ?? ListInsets.forWidth(size.width);
 
   static Size windowControlsOf(BuildContext context) =>
       _of(context, ViewScopeAspect.windowControls).windowControls;
@@ -54,7 +57,8 @@ class ViewScope extends InheritedModel<ViewScopeAspect> {
   bool updateShouldNotify(ViewScope oldWidget) =>
       size != oldWidget.size ||
       isMobile != oldWidget.isMobile ||
-      windowControls != oldWidget.windowControls;
+      windowControls != oldWidget.windowControls ||
+      listInsets != oldWidget.listInsets;
 
   @override
   bool updateShouldNotifyDependent(

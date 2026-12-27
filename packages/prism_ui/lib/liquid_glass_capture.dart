@@ -118,6 +118,7 @@ class _RenderLiquidGlassFade extends RenderProxyBox {
   _RenderLiquidGlassFade(this._opacity);
 
   final _layer = LayerHandle<_LiquidGlassFadeLayer>();
+  final _isolated = LayerHandle<_GlassGroupAlpha>();
 
   Animation<double> _opacity;
   set opacity(Animation<double> value) {
@@ -165,6 +166,7 @@ class _RenderLiquidGlassFade extends RenderProxyBox {
   @override
   void dispose() {
     _layer.layer = null;
+    _isolated.layer = null;
     super.dispose();
   }
 
@@ -173,8 +175,28 @@ class _RenderLiquidGlassFade extends RenderProxyBox {
     final alpha = _alpha;
     if (child == null || alpha == 0) {
       _layer.layer = null;
+      _isolated.layer = null;
       return;
     }
+    if (alpha == 255) {
+      _layer.layer = null;
+      _isolated.layer = null;
+      super.paint(context, offset);
+      return;
+    }
+    if (ui.ImageFilter.isShaderFilterSupported) {
+      // Impeller cannot distribute inherited opacity into runtime-effect
+      // contents. Composite the group once and modulate the resulting color.
+      _layer.layer = null;
+      final isolated = _isolated.layer ??= _GlassGroupAlpha();
+      isolated.colorFilter = ColorFilter.mode(
+        Color.fromARGB(alpha, 255, 255, 255),
+        BlendMode.dstIn,
+      );
+      context.pushLayer(isolated, super.paint, offset);
+      return;
+    }
+    _isolated.layer = null;
     final layer = _layer.layer ??= _LiquidGlassFadeLayer();
     layer
       ..alpha = alpha
@@ -191,6 +213,8 @@ class _RenderLiquidGlassFade extends RenderProxyBox {
 }
 
 class _LiquidGlassFadeLayer extends OpacityLayer {}
+
+class _GlassGroupAlpha extends ColorFilterLayer {}
 
 /// Dims what it covers by [color], under [child], as a modal barrier does. An
 /// even scrim blurs to itself, so a pane above takes it from the shader rather
@@ -522,7 +546,7 @@ class _LiquidGlassHostLayer extends ContainerLayer {
         Offset? contrastUv;
         if (contrastImage != null &&
             entry.pane.program != null &&
-            entry.style.contrast != 0) {
+            entry.style._averageContrast) {
           contrastUv = Offset((contrastIndex + 0.5) / contrastImage.width, 0.5);
           contrastIndex++;
         }
@@ -855,7 +879,7 @@ class _LiquidGlassHostLayer extends ContainerLayer {
     }
     final targets = <_Behind>[
       for (final entry in members)
-        if (entry.pane.program != null && entry.style.contrast != 0) entry,
+        if (entry.pane.program != null && entry.style._averageContrast) entry,
     ];
     final existing = _contrasts[level];
     if (targets.isEmpty) {
@@ -1138,7 +1162,7 @@ Matrix4 _within(ContainerLayer layer, Matrix4 toHost) {
 
 bool _drawsOffscreen(Layer layer) {
   return switch (layer) {
-    _LiquidGlassFadeLayer() => false,
+    _LiquidGlassFadeLayer() || _GlassGroupAlpha() => false,
     ClipRectLayer(:final clipBehavior) ||
     ClipRRectLayer(:final clipBehavior) ||
     ClipRSuperellipseLayer(:final clipBehavior) ||

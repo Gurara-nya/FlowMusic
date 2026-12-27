@@ -48,6 +48,7 @@ class Plate extends StatelessWidget {
     this.radius = 24,
     this.isPressed = false,
     this.tintOverride,
+    this.opaqueColor,
     required this.child,
   });
 
@@ -55,6 +56,7 @@ class Plate extends StatelessWidget {
   final double? radius;
   final bool isPressed;
   final Color? tintOverride;
+  final Color? opaqueColor;
   final Widget child;
 
   @override
@@ -69,7 +71,16 @@ class Plate extends StatelessWidget {
     if (LiquidGlassScope.of(context)) {
       var style = LiquidGlassStyle.pill(colorScheme).copyWith(blur: 4);
       if (tintOverride != null) {
-        style = style.copyWith(tint: tintOverride);
+        // The player already supplies a contrast-safe tint over a soft
+        // backdrop. One frost pass preserves the rim, lens and dispersion
+        // without a second blur atlas or a per-button contrast readback.
+        style = style.copyWith(
+          tint: tintOverride,
+          blur: 7,
+          contrast: 0,
+          haze: 0,
+          hazeBlur: 0,
+        );
       }
       return LiquidGlass(
         style: style,
@@ -81,7 +92,7 @@ class Plate extends StatelessWidget {
     }
     return DecoratedBox(
       decoration: ShapeDecoration(
-        color: level.colorOf(colorScheme),
+        color: opaqueColor ?? level.colorOf(colorScheme),
         shape: radius == null ? AppShape.full : AppShape.all(radius),
         shadows: _shadows,
       ),

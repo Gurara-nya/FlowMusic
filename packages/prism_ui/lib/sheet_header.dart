@@ -81,10 +81,11 @@ class FloatingHeader extends StatelessWidget {
     this.fadeStart = 0.5,
     this.overhang = 0,
     this.lean = 0,
+    this.surfaceOpacity = .9,
     required this.child,
   });
 
-  static const _alpha = 0.9;
+  final double surfaceOpacity;
   static const _fadeSteps = 8;
 
   final Color backgroundColor;
@@ -100,13 +101,13 @@ class FloatingHeader extends StatelessWidget {
       return _leaningScrimOf(size, start * height, textDirection);
     }
     final stops = <double>[0];
-    final colors = <Color>[backgroundColor.withValues(alpha: _alpha)];
+    final colors = <Color>[backgroundColor.withValues(alpha: surfaceOpacity)];
     for (var i = 0; i <= _fadeSteps; i++) {
       final t = i / _fadeSteps;
       stops.add(start + (1 - start) * t);
       colors.add(
         backgroundColor.withValues(
-          alpha: _alpha * (1 - Curves.easeInOut.transform(t)),
+          alpha: surfaceOpacity * (1 - Curves.easeInOut.transform(t)),
         ),
       );
     }
@@ -135,7 +136,9 @@ class FloatingHeader extends StatelessWidget {
       colors: [
         for (var i = 0; i <= _fadeSteps; i++)
           backgroundColor.withValues(
-            alpha: _alpha * (1 - Curves.easeInOut.transform(i / _fadeSteps)),
+            alpha:
+                surfaceOpacity *
+                (1 - Curves.easeInOut.transform(i / _fadeSteps)),
           ),
       ],
     );

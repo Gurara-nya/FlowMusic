@@ -1,6 +1,10 @@
 export 'package:prism_ui/prism_ui.dart';
 
+export '../widgets/music_artwork.dart';
+export '../widgets/track_artwork.dart';
+export 'choice_bar.dart';
 export 'floating_strip.dart';
+export 'flow_geometry.dart';
 export 'format.dart';
 export 'icons/icons.dart';
 export 'list_item.dart';

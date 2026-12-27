@@ -15,13 +15,11 @@ class PressSparkles extends ChangeNotifier {
 
   bool get isEmpty => _sparkles.isEmpty;
 
-  void start(
-    Offset? origin, {
-    required TickerProvider vsync,
-    required Duration Function(Duration duration) timing,
-  }) {
+  static void prewarm() {
     _loading ??= ui.FragmentProgram.fromAsset(_shaderAsset).then(
-      (program) => _program = program,
+      (program) {
+        _program = program;
+      },
       onError: (Object error, StackTrace stack) => FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -30,6 +28,14 @@ class PressSparkles extends ChangeNotifier {
         ),
       ),
     );
+  }
+
+  void start(
+    Offset? origin, {
+    required TickerProvider vsync,
+    required Duration Function(Duration duration) timing,
+  }) {
+    prewarm();
     final sparkle = _Sparkle(
       origin: origin,
       seed: _random.nextDouble() * 1000,

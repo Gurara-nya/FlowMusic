@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,6 +11,8 @@ import '../models/lyric_models.dart';
 import '../models/music_models.dart';
 import '../providers/netease_client.dart';
 import '../settings/app_settings.dart';
+import 'playback_output.dart';
+import 'playback_timeline.dart';
 
 enum PlaybackRepeatMode {
   loopAll('列表循环'),
@@ -29,6 +30,7 @@ class PlaybackState {
     this.queue = const [],
     this.currentIndex = -1,
     this.isPlaying = false,
+    this.playWhenReady = false,
     this.isLoading = false,
     this.position = Duration.zero,
     this.duration = Duration.zero,
@@ -48,6 +50,9 @@ class PlaybackState {
   final List<Track> queue;
   final int currentIndex;
   final bool isPlaying;
+
+  /// Intent survives asynchronous loading, output preparation and interruptions.
+  final bool playWhenReady;
   final bool isLoading;
   final Duration position;
   final Duration duration;
@@ -80,6 +85,7 @@ class PlaybackState {
     List<Track>? queue,
     int? currentIndex,
     bool? isPlaying,
+    bool? playWhenReady,
     bool? isLoading,
     Duration? position,
     Duration? duration,
@@ -101,6 +107,7 @@ class PlaybackState {
       queue: queue ?? this.queue,
       currentIndex: currentIndex ?? this.currentIndex,
       isPlaying: isPlaying ?? this.isPlaying,
+      playWhenReady: playWhenReady ?? this.playWhenReady,
       isLoading: isLoading ?? this.isLoading,
       position: position ?? this.position,
       duration: duration ?? this.duration,
@@ -119,21 +126,61 @@ class PlaybackState {
 }
 
 final audioEngineEnabledProvider = Provider<bool>((ref) => true);
+final playbackOutputFactoryProvider = Provider<PlaybackOutput Function()>(
+  (ref) => PlaybackOutput.native,
+);
 
 final playerControllerProvider =
     NotifierProvider<PlayerController, PlaybackState>(PlayerController.new);
+
+/// These snapshots deliberately exclude the playback clock. Only a seek bar
+/// or a lyric painter should invalidate when the audio engine reports a tick.
+final playerPresentationProvider = Provider<PlaybackState>((ref) {
+  ref.watch(
+    playerControllerProvider.select(
+      (s) => (
+        s.currentTrack,
+        s.queue,
+        s.currentIndex,
+        s.isPlaying,
+        s.isLoading,
+        s.duration,
+        s.repeatMode,
+        s.streamInfo,
+        s.comments,
+        s.isLoadingComments,
+        s.errorMessage,
+        s.likedTracks,
+      ),
+    ),
+  );
+  return ref.read(playerControllerProvider);
+});
+
+final libraryPresentationProvider = Provider<PlaybackState>((ref) {
+  ref.watch(
+    playerControllerProvider.select(
+      (s) => (s.currentTrack, s.likedTracks, s.recentTracks),
+    ),
+  );
+  return ref.read(playerControllerProvider);
+});
 
 class PlayerController extends Notifier<PlaybackState> {
   static const _kLikedKey = 'flow_local_liked_tracks_v1';
   static const _kRecentKey = 'flow_local_recent_tracks_v1';
   static const _kVolumeKey = 'flow_player_volume_v1';
 
-  AudioPlayer? _audioPlayer;
-  final List<StreamSubscription<dynamic>> _subs = [];
+  PlaybackSession? _session;
+  late PlaybackTimeline timeline;
   int _loadGeneration = 0;
-
-  Duration _anchorPosition = Duration.zero;
-  DateTime _anchorTimestamp = DateTime.now();
+  int _metadataGeneration = 0;
+  int _command = 0;
+  int _playlistTicket = 0;
+  Timer? _persistVolume;
+  double? _unsavedVolume;
+  int get transportRevision => _command;
+  PlaybackRepeatMode _beforeShuffle = PlaybackRepeatMode.loopAll;
 
   @override
   PlaybackState build() {
@@ -142,10 +189,19 @@ class PlayerController extends Notifier<PlaybackState> {
     final liked = _decodeTrackList(prefs.getString(_kLikedKey));
     final recent = _decodeTrackList(prefs.getString(_kRecentKey));
 
-    _initAudioEngine(savedVolume);
-    ref.onDispose(_disposeAudioEngine);
-
     final initialTrack = recent.firstOrNull;
+    timeline = PlaybackTimeline()
+      ..reset(initialTrack?.duration ?? Duration.zero);
+    ref.onDispose(() {
+      _loadGeneration++;
+      _metadataGeneration++;
+      _command++;
+      _session?.dispose();
+      _session = null;
+      _persistVolume?.cancel();
+      _saveVolume(prefs);
+      timeline.dispose();
+    });
     if (initialTrack != null) {
       unawaited(_syncCoverHue(initialTrack));
     }
@@ -164,78 +220,85 @@ class PlayerController extends Notifier<PlaybackState> {
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
   NeteaseClient get _client => ref.read(neteaseClientProvider);
 
-  void _initAudioEngine(double initialVolume) {
-    _disposeAudioEngine();
-    if (!ref.read(audioEngineEnabledProvider)) {
-      return;
-    }
+  bool _current(int token) => ref.mounted && token == _loadGeneration;
+
+  int interpolatedPositionMs() => timeline.position.inMilliseconds;
+
+  PlaybackSession _newSession(int token) => PlaybackSession(
+    output: ref.read(playbackOutputFactoryProvider)(),
+    pollInterval: PlaybackTimeline.pollInterval,
+    onSample: (position) {
+      if (!_current(token)) return;
+      timeline.sample(position);
+      final total = state.duration;
+      final next = total > Duration.zero && position > total ? total : position;
+      if (state.position != next) state = state.copyWith(position: next);
+    },
+    onDuration: (duration) {
+      if (!_current(token) || duration == state.duration) return;
+      timeline.setDuration(duration);
+      state = state.copyWith(duration: duration, position: timeline.position);
+    },
+    onPlaying: (playing) {
+      if (!_current(token)) return;
+      timeline.setPlaying(playing);
+      if (state.isPlaying != playing ||
+          state.playWhenReady != playing ||
+          state.isLoading) {
+        state = state.copyWith(
+          isPlaying: playing,
+          playWhenReady: playing,
+          isLoading: false,
+          position: timeline.position,
+        );
+      }
+    },
+    onCompleted: () {
+      if (_current(token)) _handleTrackCompleted();
+    },
+    onError: (error) => _loadFailed(token, '播放失败：$error'),
+  );
+
+  void _loadFailed(int token, String error) {
+    if (!_current(token)) return;
+    _session?.dispose();
+    _session = null;
+    timeline.setPlaying(false);
+    state = state.copyWith(
+      isLoading: false,
+      isPlaying: false,
+      playWhenReady: false,
+      clearStreamInfo: true,
+      errorMessage: error,
+    );
+  }
+
+  /// A slow playlist must not replace a newer queue or undo a pause/seek.
+  /// Keep the current recording running until the new list is ready.
+  Future<String?> playPlaylist(int id) async {
+    final ticket = ++_playlistTicket;
+    final command = _command;
+    bool current() =>
+        ref.mounted && ticket == _playlistTicket && command == _command;
     try {
-      final player = AudioPlayer();
-      _audioPlayer = player;
-      player.setVolume(initialVolume).ignore();
-      player.setReleaseMode(ReleaseMode.stop).ignore();
-
-      _subs.add(
-        player.onPositionChanged.listen((pos) {
-          _anchorPosition = pos;
-          _anchorTimestamp = DateTime.now();
-          state = state.copyWith(position: pos);
-        }),
-      );
-
-      _subs.add(
-        player.onDurationChanged.listen((dur) {
-          if (dur.inMilliseconds > 0) {
-            state = state.copyWith(duration: dur);
-          }
-        }),
-      );
-
-      _subs.add(
-        player.onPlayerStateChanged.listen((pState) {
-          final playing = pState == PlayerState.playing;
-          _anchorPosition = state.position;
-          _anchorTimestamp = DateTime.now();
-          state = state.copyWith(isPlaying: playing);
-        }),
-      );
-
-      _subs.add(
-        player.onPlayerComplete.listen((_) {
-          _handleTrackCompleted();
-        }),
-      );
+      final detail = await _client.fetchPlaylistDetail(id);
+      if (!current()) return null;
+      if (detail.tracks.isEmpty) return '这个歌单暂无可播放的歌曲';
+      await playQueue(detail.tracks);
     } catch (_) {
-      // Safe fallback in headless unit tests without platform channels
-      _audioPlayer = null;
+      if (current()) return '歌单加载失败，请稍后重试';
     }
+    return null;
   }
 
-  void _disposeAudioEngine() {
-    for (final s in _subs) {
-      unawaited(s.cancel());
+  Future<void> selectTrack(List<Track> tracks, int index) {
+    if (index < 0 || index >= tracks.length) return Future.value();
+    if (state.currentIndex == index &&
+        (state.isLoading || state.streamInfo != null) &&
+        listEquals(state.queue, tracks)) {
+      return togglePlayPause();
     }
-    _subs.clear();
-    final p = _audioPlayer;
-    _audioPlayer = null;
-    if (p != null) {
-      p.dispose().ignore();
-    }
-  }
-
-  /// High-cadence interpolated playback timestamp (in ms) for smooth 60fps
-  /// word-by-word karaoke highlighting without rebuilding the whole widget tree.
-  int interpolatedPositionMs() {
-    if (!state.isPlaying) {
-      return state.position.inMilliseconds;
-    }
-    final elapsedMs = DateTime.now().difference(_anchorTimestamp).inMilliseconds;
-    final raw = _anchorPosition.inMilliseconds + elapsedMs.clamp(0, 1200);
-    final maxMs = state.duration.inMilliseconds;
-    if (maxMs > 0) {
-      return raw.clamp(0, maxMs);
-    }
-    return raw;
+    return playQueue(tracks, initialIndex: index);
   }
 
   Future<void> playQueue(
@@ -245,11 +308,10 @@ class PlayerController extends Notifier<PlaybackState> {
   }) async {
     if (tracks.isEmpty) return;
     final safeIdx = initialIndex.clamp(0, tracks.length - 1);
-    if (shuffle) {
-      state = state.copyWith(repeatMode: PlaybackRepeatMode.shuffle);
+    if (shuffle && state.repeatMode != PlaybackRepeatMode.shuffle) {
+      toggleShuffle();
     }
-    state = state.copyWith(queue: List<Track>.unmodifiable(tracks));
-    await _loadAndPlayIndex(safeIdx);
+    await _loadAndPlayIndex(safeIdx, queue: List<Track>.unmodifiable(tracks));
   }
 
   Future<void> playSingleTrack(Track track) async {
@@ -259,8 +321,7 @@ class PlayerController extends Notifier<PlaybackState> {
       return;
     }
     final nextQueue = <Track>[track, ...state.queue];
-    state = state.copyWith(queue: List<Track>.unmodifiable(nextQueue));
-    await _loadAndPlayIndex(0);
+    await _loadAndPlayIndex(0, queue: List<Track>.unmodifiable(nextQueue));
   }
 
   Future<void> jumpToIndex(int index) async {
@@ -270,84 +331,111 @@ class PlayerController extends Notifier<PlaybackState> {
 
   Future<void> _loadAndPlayIndex(
     int index, {
+    List<Track>? queue,
     AudioQualityLevel? overrideQuality,
+    Duration startAt = Duration.zero,
+    bool playWhenReady = true,
+    bool preserveTrack = false,
   }) async {
-    if (index < 0 || index >= state.queue.length) return;
-    final track = state.queue[index];
+    final tracks = queue ?? state.queue;
+    if (index < 0 || index >= tracks.length) return;
+    final track = tracks[index];
     final token = ++_loadGeneration;
-
-    _anchorPosition = Duration.zero;
-    _anchorTimestamp = DateTime.now();
-
-    state = state.copyWith(
-      currentTrack: track,
-      currentIndex: index,
-      isLoading: true,
-      isPlaying: false,
-      position: Duration.zero,
-      duration: track.duration,
-      clearStreamInfo: true,
-      clearError: true,
-      lyrics: ParsedLyrics.empty,
-      isLoadingLyrics: true,
-      comments: const [],
-      isLoadingComments: true,
-    );
-
-    _recordRecentPlay(track);
-    unawaited(_syncCoverHue(track));
-
-    // Fetch lyrics & hot comments concurrently without blocking audio startup
-    final settings = ref.read(appSettingsProvider);
-    unawaited(_loadLyricsAndComments(track, token, settings.preferAmllTtml));
+    _command++;
+    _session?.dispose();
+    _session = null;
+    if (preserveTrack) {
+      // A quality change is still the same recording. Keep the queue,
+      // palette, lyric scroll position, and playhead through preparation.
+      timeline.setPlaying(false);
+      timeline.seek(startAt);
+      state = state.copyWith(
+        isLoading: true,
+        playWhenReady: playWhenReady,
+        position: startAt,
+        clearError: true,
+      );
+    } else {
+      timeline.reset(track.duration, position: startAt);
+      state = state.copyWith(
+        currentTrack: track,
+        queue: tracks,
+        currentIndex: index,
+        playWhenReady: playWhenReady,
+        isLoading: true,
+        isPlaying: false,
+        position: timeline.position,
+        duration: track.duration,
+        clearStreamInfo: true,
+        clearError: true,
+        lyrics: ParsedLyrics.empty,
+        isLoadingLyrics: true,
+        comments: const [],
+        isLoadingComments: true,
+      );
+      _recordRecentPlay(track);
+      unawaited(_syncCoverHue(track));
+      unawaited(
+        _loadLyricsAndComments(
+          track,
+          ++_metadataGeneration,
+          ref.read(appSettingsProvider).preferAmllTtml,
+        ),
+      );
+    }
 
     try {
-      final quality = overrideQuality ?? settings.preferredQuality;
+      final quality =
+          overrideQuality ?? ref.read(appSettingsProvider).preferredQuality;
       final stream = await _client.resolveStream(
         track,
         preferredQuality: quality,
       );
-      if (token != _loadGeneration) return;
-
+      if (!_current(token)) return;
       if (stream == null || stream.url.isEmpty) {
-        await _audioPlayer?.stop();
-        state = state.copyWith(
-          isLoading: false,
-          isPlaying: false,
-          errorMessage: '该曲目暂无可用音源（可能需要登录网易云 VIP 账号）',
-        );
+        _loadFailed(token, '该曲目暂无可用音源（可能需要登录网易云 VIP 账号）');
         return;
       }
-
       state = state.copyWith(streamInfo: stream);
-      final player = _audioPlayer;
-      if (player != null) {
-        await player.stop();
-        await player.play(UrlSource(stream.url));
+      if (ref.read(audioEngineEnabledProvider)) {
+        final session = _session = _newSession(token);
+        await session.open(
+          stream.url,
+          state.volume,
+          position: timeline.position,
+          playing: state.playWhenReady,
+        );
+      } else {
+        timeline.setPlaying(state.playWhenReady);
+        state = state.copyWith(
+          isLoading: false,
+          isPlaying: state.playWhenReady,
+        );
       }
-      if (token != _loadGeneration) return;
-
-      _anchorPosition = Duration.zero;
-      _anchorTimestamp = DateTime.now();
-      state = state.copyWith(isLoading: false, isPlaying: true);
     } catch (e) {
-      if (token != _loadGeneration) return;
-      state = state.copyWith(
-        isLoading: false,
-        isPlaying: false,
-        errorMessage: '播放失败：$e',
-      );
+      _loadFailed(token, '播放失败：$e');
     }
   }
 
   Future<void> switchQuality(AudioQualityLevel newQuality) async {
-    await ref.read(appSettingsProvider.notifier).setPreferredQuality(newQuality);
-    if (!state.hasTrack || state.currentIndex < 0) return;
-    final resumePos = state.position;
-    await _loadAndPlayIndex(state.currentIndex, overrideQuality: newQuality);
-    if (resumePos.inMilliseconds > 1500 && state.isPlaying) {
-      await seek(resumePos);
+    final token = _loadGeneration;
+    await ref
+        .read(appSettingsProvider.notifier)
+        .setPreferredQuality(newQuality);
+    if (!_current(token) ||
+        !state.hasTrack ||
+        state.currentIndex < 0 ||
+        ref.read(appSettingsProvider).preferredQuality != newQuality) {
+      return;
     }
+    if (state.streamInfo?.quality == newQuality && !state.isLoading) return;
+    await _loadAndPlayIndex(
+      state.currentIndex,
+      overrideQuality: newQuality,
+      startAt: timeline.position,
+      playWhenReady: state.playWhenReady,
+      preserveTrack: state.streamInfo != null || state.isLoading,
+    );
   }
 
   Future<void> _loadLyricsAndComments(
@@ -355,81 +443,159 @@ class PlayerController extends Notifier<PlaybackState> {
     int token,
     bool preferAmll,
   ) async {
+    unawaited(_loadComments(track, token));
     try {
-      final lyricsFuture = _client.fetchLyrics(
+      final lyrics = await _client.fetchLyrics(
         track,
         preferAmllTtml: preferAmll,
       );
-      final commentsFuture = _client.fetchHotComments(track.id, limit: 25);
-
-      final lyrics = await lyricsFuture;
-      if (token == _loadGeneration) {
+      if (ref.mounted && token == _metadataGeneration) {
         state = state.copyWith(lyrics: lyrics, isLoadingLyrics: false);
       }
+    } catch (_) {
+      if (ref.mounted && token == _metadataGeneration) {
+        state = state.copyWith(isLoadingLyrics: false);
+      }
+    }
+  }
 
-      final comments = await commentsFuture;
-      if (token == _loadGeneration) {
+  Future<void> _loadComments(Track track, int token) async {
+    try {
+      final comments = await _client.fetchHotComments(track.id, limit: 25);
+      if (ref.mounted && token == _metadataGeneration) {
         state = state.copyWith(comments: comments, isLoadingComments: false);
       }
     } catch (_) {
-      if (token == _loadGeneration) {
-        state = state.copyWith(
-          isLoadingLyrics: false,
-          isLoadingComments: false,
-        );
+      if (ref.mounted && token == _metadataGeneration) {
+        state = state.copyWith(isLoadingComments: false);
       }
     }
   }
 
-  Future<void> togglePlayPause() async {
-    final track = state.currentTrack;
-    if (track == null) return;
+  Future<void> togglePlayPause() => _setPlaying(!state.playWhenReady);
+  Future<void> play() => _setPlaying(true);
+  Future<void> pause() => _setPlaying(false);
 
+  // System media keys may repeat. Never interpret "pause" as a toggle,
+  // even during a slow URL resolution or an in-flight decoder command.
+  Future<void> _setPlaying(bool requested) async {
+    _playlistTicket++;
+    if (!state.hasTrack || state.playWhenReady == requested) return;
     if (state.streamInfo == null && !state.isLoading) {
+      if (!requested) return;
       final idx = state.currentIndex >= 0 ? state.currentIndex : 0;
-      await _loadAndPlayIndex(idx);
+      await _loadAndPlayIndex(idx, startAt: timeline.position);
       return;
     }
-
-    final player = _audioPlayer;
-    if (player == null) return;
-
-    if (state.isPlaying) {
-      await player.pause();
-      state = state.copyWith(isPlaying: false);
-    } else {
-      await player.resume();
-      _anchorPosition = state.position;
-      _anchorTimestamp = DateTime.now();
-      state = state.copyWith(isPlaying: true);
+    final command = ++_command;
+    final session = _session;
+    if (session == null && !state.isLoading) {
+      timeline.setPlaying(requested);
+      state = state.copyWith(
+        isPlaying: requested,
+        playWhenReady: requested,
+        position: timeline.position,
+      );
+      return;
+    }
+    state = state.copyWith(playWhenReady: requested);
+    try {
+      await session?.setPlaying(requested);
+    } catch (e) {
+      if (ref.mounted && command == _command) {
+        _loadFailed(_loadGeneration, '播放失败：$e');
+      }
     }
   }
 
+  /// Release native playback and invalidate pending loads. The next play
+  /// resumes the same queue and head, including after a notification stop.
+  void stop() {
+    _playlistTicket++;
+    _loadGeneration++;
+    _command++;
+    _session?.dispose();
+    _session = null;
+    timeline.setPlaying(false);
+    state = state.copyWith(
+      isPlaying: false,
+      playWhenReady: false,
+      isLoading: false,
+      position: timeline.position,
+      clearStreamInfo: true,
+    );
+  }
+
   Future<void> seek(Duration target) async {
-    final maxMs = state.duration.inMilliseconds;
-    final clamped = maxMs > 0
-        ? Duration(milliseconds: target.inMilliseconds.clamp(0, maxMs))
-        : target;
-    _anchorPosition = clamped;
-    _anchorTimestamp = DateTime.now();
-    state = state.copyWith(position: clamped);
-    await _audioPlayer?.seek(clamped);
+    if (!state.hasTrack) return;
+    final previous = timeline.position;
+    final clamped = Duration(
+      microseconds: target.inMicroseconds.clamp(
+        0,
+        state.duration > Duration.zero
+            ? state.duration.inMicroseconds
+            : max(0, target.inMicroseconds),
+      ),
+    );
+    final command = ++_command;
+    final session = _session;
+    if (session != null) timeline.setPlaying(false);
+    timeline.seek(clamped);
+    state = state.copyWith(position: clamped, clearError: session != null);
+    if (session == null) return;
+    try {
+      await session.seek(clamped);
+    } catch (e) {
+      if (!ref.mounted || command != _command) return;
+      timeline.seek(previous);
+      timeline.setPlaying(state.isPlaying);
+      state = state.copyWith(position: previous, errorMessage: '调整播放进度失败：$e');
+    }
+  }
+
+  void _saveVolume(SharedPreferences prefs) {
+    final latest = _unsavedVolume;
+    _unsavedVolume = null;
+    if (latest != null) unawaited(prefs.setDouble(_kVolumeKey, latest));
   }
 
   Future<void> setVolume(double value) async {
     final clamped = value.clamp(0.0, 1.0);
+    if (state.volume == clamped) return;
     state = state.copyWith(volume: clamped);
-    await _audioPlayer?.setVolume(clamped);
-    await _prefs.setDouble(_kVolumeKey, clamped);
+    _unsavedVolume = clamped;
+    _persistVolume?.cancel();
+    _persistVolume = Timer(
+      const Duration(milliseconds: 240),
+      () => _saveVolume(_prefs),
+    );
+    final session = _session;
+    if (session == null) return;
+    try {
+      await session.setVolume(clamped);
+    } catch (error) {
+      if (ref.mounted && session == _session && state.volume == clamped) {
+        state = state.copyWith(errorMessage: '调整音量失败：$error');
+      }
+    }
   }
 
-  void cycleRepeatMode() {
-    final next = switch (state.repeatMode) {
-      PlaybackRepeatMode.loopAll => PlaybackRepeatMode.repeatOne,
-      PlaybackRepeatMode.repeatOne => PlaybackRepeatMode.shuffle,
-      PlaybackRepeatMode.shuffle => PlaybackRepeatMode.loopAll,
-    };
-    state = state.copyWith(repeatMode: next);
+  void toggleShuffle() {
+    final current = state.repeatMode;
+    if (current != PlaybackRepeatMode.shuffle) _beforeShuffle = current;
+    state = state.copyWith(
+      repeatMode: current == PlaybackRepeatMode.shuffle
+          ? _beforeShuffle
+          : PlaybackRepeatMode.shuffle,
+    );
+  }
+
+  void toggleRepeatOne() {
+    state = state.copyWith(
+      repeatMode: state.repeatMode == PlaybackRepeatMode.repeatOne
+          ? PlaybackRepeatMode.loopAll
+          : PlaybackRepeatMode.repeatOne,
+    );
   }
 
   Future<void> next() async {
@@ -450,9 +616,9 @@ class PlayerController extends Notifier<PlaybackState> {
     await _loadAndPlayIndex(nextIndex);
   }
 
-  Future<void> previous() async {
+  Future<void> previous({bool restartIfPlayed = true}) async {
     if (state.queue.isEmpty) return;
-    if (state.position.inSeconds > 4) {
+    if (restartIfPlayed && timeline.position.inSeconds > 4) {
       await seek(Duration.zero);
       return;
     }
@@ -491,7 +657,9 @@ class PlayerController extends Notifier<PlaybackState> {
   Future<void> _syncCoverHue(Track track) async {
     try {
       final prepared = await ArtworkPaletteExtractor.resolve(track.coverUrl);
-      if (state.currentTrack?.id == track.id) {
+      if (ref.mounted &&
+          state.currentTrack?.id == track.id &&
+          state.currentTrack?.coverUrl == track.coverUrl) {
         ref
             .read(appSettingsProvider.notifier)
             .updateActiveCoverSeed(prepared.colors.seedArgb);

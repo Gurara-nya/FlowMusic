@@ -246,9 +246,12 @@ class ScaffoldBar extends StatelessWidget implements PreferredSizeWidget {
     return FloatingHeader(
       backgroundColor:
           backgroundColor ?? SurfaceLevel.page.colorOf(context.colorScheme),
-      fadeStart: (top + (glass ? 36 : 0)) / (top + pageToolbarHeight),
+      // Keep the pinned title and the status icons legible over bright
+      // covers or scrolled text. Fade only below their baseline.
+      surfaceOpacity: .985,
+      fadeStart: (top + (glass ? 47 : 50)) / (top + pageToolbarHeight),
       overhang: _headerOverhang,
-      lean: glass ? pageScrimLean : 0,
+      lean: glass ? pageScrimLean * .54 : 0,
       child: _WindowControlsClearance(child: bar),
     );
   }
@@ -388,21 +391,44 @@ class _FocusClearOfBarState extends State<_FocusClearOfBar> {
         viewport is! RenderBox) {
       return;
     }
-    final barBottom = body.localToGlobal(Offset.zero).dy + widget.inset;
-    final covered = barBottom - target.localToGlobal(Offset.zero).dy;
-    if (covered <= 0 || viewport.localToGlobal(Offset.zero).dy >= barBottom) {
+    if (FocusManager.instance.primaryFocus?.context != focused ||
+        !target.hasSize ||
+        !viewport.hasSize ||
+        !body.hasSize) {
       return;
     }
+    final bodyY = body.localToGlobal(Offset.zero).dy;
+    final top = bodyY + widget.inset;
+    final bottom = bodyY + body.size.height - BottomInsetScope.of(context) - 10;
+    final origin = target.localToGlobal(Offset.zero).dy;
+    final edge = target.localToGlobal(target.size.bottomLeft(Offset.zero)).dy;
+    final viewTop = viewport.localToGlobal(Offset.zero).dy;
+    final viewBottom = viewport
+        .localToGlobal(viewport.size.bottomLeft(Offset.zero))
+        .dy;
+    if (bottom <= top) return;
+    var shift = 0.0;
+    if (origin < top && viewTop < top) {
+      shift = origin - top;
+    } else if (edge > bottom && viewBottom > bottom) {
+      shift = edge - bottom;
+    }
     final position = scrollable.position;
-    final delta = axisDirectionIsReversed(position.axisDirection)
-        ? covered
-        : -covered;
-    position.jumpTo(
-      (position.pixels + delta).clamp(
-        position.minScrollExtent,
-        position.maxScrollExtent,
-      ),
+    if (shift.abs() < .5 || !position.hasContentDimensions) return;
+    if (axisDirectionIsReversed(position.axisDirection)) shift = -shift;
+    final to = (position.pixels + shift).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
     );
+    if (MediaQuery.disableAnimationsOf(context)) {
+      position.jumpTo(to);
+    } else {
+      position.animateTo(
+        to,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   @override

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+<LinearLayout
+    android:id="@+id/widget_card"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layout_gravity="center_vertical"
+    android:background="@drawable/widget_surface"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:paddingStart="@dimen/widget_inset" android:paddingEnd="@dimen/widget_inset"
+    android:paddingTop="@dimen/widget_inset" android:paddingBottom="@dimen/widget_inset">
+
+    <ImageView
+        android:id="@+id/widget_art"
+        android:layout_width="@dimen/widget_cover_size" android:layout_height="@dimen/widget_cover_size"
+        android:layout_gravity="top"
+        android:layout_marginEnd="12dp"
+        android:src="@drawable/ic_stat_flow"
+        android:importantForAccessibility="no" />
+    <LinearLayout
+        android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:orientation="vertical">
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:singleLine="true" android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:fontFamily="sans-serif-medium"
+            android:textColor="#FFFFFFFF" android:textSize="15sp"
+            android:text="@string/widget_idle" />
+        <TextView
+            android:id="@+id/widget_artist"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:singleLine="true" android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:textColor="#CBFFFFFF" android:textSize="12sp"
+            android:text="@string/widget_open" />
+    </LinearLayout>
+    <Chronometer
+        android:id="@+id/widget_clock"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginStart="8dp" android:layout_marginEnd="8dp"
+        android:visibility="gone" android:textSize="12sp" android:textColor="#CBFFFFFF" />
+    <ImageButton
+        android:id="@+id/widget_prev"
+        android:layout_width="44dp" android:layout_height="44dp"
+        android:background="@null" android:src="@drawable/widget_prev"
+        android:contentDescription="@string/widget_prev" />
+    <ImageButton
+        android:id="@+id/widget_toggle"
+        android:layout_width="44dp" android:layout_height="44dp"
+        android:src="@drawable/widget_play" android:background="@drawable/widget_key"
+        android:contentDescription="@string/widget_play" />
+    <ImageButton
+        android:id="@+id/widget_next"
+        android:layout_width="44dp" android:layout_height="44dp"
+        android:background="@null" android:src="@drawable/widget_next"
+        android:contentDescription="@string/widget_next" />
+</LinearLayout>
+</FrameLayout>

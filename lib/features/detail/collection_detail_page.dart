@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -72,7 +73,24 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
   String? _error;
   ArtworkColors _palette = ArtworkColors.fallback;
   String _filterQuery = '';
+  final _revealed = <int>{};
   bool? _manualCoverFlowOverride;
+  final _tracks = PullDownController();
+  final _information = PullDownController();
+
+  @override
+  void dispose() {
+    _tracks.dispose();
+    _information.dispose();
+    super.dispose();
+  }
+
+  // The list endpoint and the detail endpoint may use different CDN hosts.
+  // Anchor the entire route, its color and the return flight to the image the
+  // user actually pressed. A late metadata response mustn't replace it.
+  String? get _sleeve =>
+      resizeNeteaseImage(widget.initialCoverUrl, 512) ??
+      _detail?.resizedCover(512);
 
   @override
   void initState() {
@@ -84,7 +102,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     if (widget.preloadedDetail != null) {
       _detail = widget.preloadedDetail;
       _loading = false;
-      _extractPalette(_detail!.coverUrl);
+      _extractPalette(_sleeve);
       return;
     }
 
@@ -103,7 +121,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
         _detail = loaded;
         _loading = false;
       });
-      _extractPalette(loaded.coverUrl ?? widget.initialCoverUrl);
+      _extractPalette(_sleeve);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -132,7 +150,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     final showCoverFlow =
         _manualCoverFlowOverride ?? (isMobileLandscape && autoCf);
 
-    final playback = ref.watch(playerControllerProvider);
+    final playback = ref.watch(libraryPresentationProvider);
     final controller = ref.read(playerControllerProvider.notifier);
     final colorScheme = context.colorScheme;
     final isDark = colorScheme.brightness == Brightness.dark;
@@ -159,16 +177,15 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                       t.artistNames.toLowerCase().contains(q) ||
                       t.album.name.toLowerCase().contains(q);
                 }).toList());
-    final headerPad = ((size.width - 400.0) / 30.0 + 18.0).clamp(18.0, 28.0);
-    final listPad = ((size.width - 400.0) / 30.0 + 12.0).clamp(12.0, 22.0);
+    final headerPad = context.listInsets.margin;
+    final listPad = headerPad;
 
     return Scaffold(
       title: displayDetail.title,
       isLoading: false,
-      searchState: (detail != null && detail.tracks.length > 4 && !showCoverFlow)
-          ? AppBarSearchState(
-              onSearch: (q) => setState(() => _filterQuery = q),
-            )
+      searchState:
+          (detail != null && detail.tracks.length > 4 && !showCoverFlow)
+          ? AppBarSearchState(onSearch: (q) => setState(() => _filterQuery = q))
           : null,
       iconActions: [
         if (detail != null && detail.tracks.isNotEmpty)
@@ -198,10 +215,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                       textAlign: TextAlign.center,
                       style: AppTextStyle.subheadline.of(innerContext),
                     ),
-                    TonalButton(
-                      label: '重试',
-                      onPressed: _loadData,
-                    ),
+                    TonalButton(label: '重试', onPressed: _loadData),
                   ],
                 ),
               ),
@@ -222,14 +236,14 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                       stops: const [0.0, 0.45, 1.0],
                       colors: [
                         _palette.primary.withValues(
-                          alpha: isDark ? 0.36 : 0.22,
+                          alpha: isDark ? 0.16 : 0.10,
                         ),
                         _palette.secondary.withValues(
-                          alpha: isDark ? 0.14 : 0.06,
+                          alpha: isDark ? 0.07 : 0.04,
                         ),
-                        SurfaceLevel.page.colorOf(colorScheme).withValues(
-                          alpha: 0.0,
-                        ),
+                        SurfaceLevel.page
+                            .colorOf(colorScheme)
+                            .withValues(alpha: 0.0),
                       ],
                     ),
                   ),
@@ -238,6 +252,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
 
               SpringSwap(
                 resizes: false,
+                fadeThrough: true,
                 duration: const Duration(milliseconds: 320),
                 child: showCoverFlow && detail != null
                     ? Padding(
@@ -259,10 +274,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                               (t) => '${t.id}' == item.id,
                             );
                             if (idx >= 0) {
-                              controller.playQueue(
-                                detail.tracks,
-                                initialIndex: idx,
-                              );
+                              controller.selectTrack(detail.tracks, idx);
                             }
                           },
                           onPlay: (item) {
@@ -270,97 +282,46 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                               (t) => '${t.id}' == item.id,
                             );
                             if (idx >= 0) {
-                              controller.playQueue(
-                                detail.tracks,
-                                initialIndex: idx,
-                              );
+                              controller.selectTrack(detail.tracks, idx);
                             }
                           },
                         ),
                       )
-                    : CustomScrollView(
-                        key: const ValueKey('detail_track_list'),
-                        physics: const BouncingScrollPhysics(
-                          parent: AlwaysScrollableScrollPhysics(),
+                    : _CollectionLayout(
+                        key: const ValueKey('detail_content'),
+                        mobile: mobile,
+                        top: topPad,
+                        bottom: bottomPad,
+                        inset: headerPad,
+                        songs: _tracks,
+                        information: _information,
+                        header: (width, vertical, artSide) => _buildHeroHeader(
+                          innerContext,
+                          displayDetail,
+                          controller,
+                          mobile: vertical,
+                          width: width,
+                          artSide: artSide,
                         ),
-                        slivers: [
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              headerPad,
-                              topPad + 16,
-                              headerPad,
-                              20,
-                            ),
-                            sliver: SliverToBoxAdapter(
-                              child: _buildHeroHeader(
-                                innerContext,
+                        tracks: _loading && detail == null
+                            ? const SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 36),
+                                  child: Center(child: ActivityIndicator()),
+                                ),
+                              )
+                            : _songs(
                                 displayDetail,
+                                filteredTracks,
+                                playback,
                                 controller,
-                                mobile: mobile,
-                                width: size.width,
-                              ),
-                            ),
-                          ),
-                          if (_loading && detail == null)
-                            const SliverToBoxAdapter(
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(vertical: 36),
-                                child: Center(child: ActivityIndicator()),
-                              ),
-                            )
-                          else
-                            SliverPadding(
-                              padding: EdgeInsets.fromLTRB(
-                                listPad,
-                                0,
-                                listPad,
-                                bottomPad,
-                              ),
-                              sliver: SuperSliverList(
-                                extentEstimation: (index, _) => 62.0,
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, index) {
-                                    final track = filteredTracks[index];
-                                    final isCurrent =
-                                        playback.currentTrack?.id == track.id;
-                                    final liked = playback.isLiked(track);
-                                    return SpringBuilder(
-                                      from: 0,
-                                      value: 1,
-                                      spring: Springs.fade,
-                                      builder: (context, opacity, child) =>
-                                          Opacity(
-                                            opacity: opacity.clamp(0.0, 1.0),
-                                            child: child,
-                                          ),
-                                      child: _DetailTrackRow(
-                                        index: index,
-                                        track: track,
-                                        isCurrent: isCurrent,
-                                        isLiked: liked,
-                                        onLike: () =>
-                                            controller.toggleLike(track),
-                                        onPlay: () {
-                                          if (detail == null) return;
-                                          final fullIdx = detail.tracks
-                                              .indexWhere(
-                                                (t) => t.id == track.id,
-                                              );
-                                          controller.playQueue(
-                                            detail.tracks,
-                                            initialIndex: fullIdx >= 0
-                                                ? fullIdx
-                                                : 0,
-                                          );
-                                        },
-                                      ),
-                                    );
-                                  },
-                                  childCount: filteredTracks.length,
+                                EdgeInsets.fromLTRB(
+                                  listPad,
+                                  0,
+                                  listPad,
+                                  bottomPad,
                                 ),
                               ),
-                            ),
-                        ],
                       ),
               ),
             ],
@@ -370,52 +331,99 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     );
   }
 
+  Widget _songs(
+    CollectionDetailData detail,
+    List<Track> tracks,
+    PlaybackState playback,
+    PlayerController controller,
+    EdgeInsets padding,
+  ) => SliverPadding(
+    padding: padding,
+    sliver: SuperSliverList(
+      extentEstimation: (index, _) => 62.0,
+      delegate: SliverChildBuilderDelegate((context, index) {
+        final track = tracks[index];
+        return SpringBuilder(
+          key: ValueKey((track.id, index)),
+          from: _revealed.add(track.id) ? 0 : 1,
+          value: 1,
+          spring: Springs.fade,
+          builder: (context, opacity, child) =>
+              Opacity(opacity: opacity.clamp(0.0, 1.0), child: child),
+          child: _DetailTrackRow(
+            index: index,
+            track: track,
+            isCurrent: playback.currentTrack?.id == track.id,
+            isLiked: playback.isLiked(track),
+            onLike: () => controller.toggleLike(track),
+            onPlay: () {
+              final position = identical(tracks, detail.tracks)
+                  ? index
+                  : detail.tracks.indexOf(track);
+              if (position >= 0) {
+                controller.selectTrack(detail.tracks, position);
+              }
+            },
+          ),
+        );
+      }, childCount: tracks.length),
+    ),
+  );
+
   Widget _buildHeroHeader(
     BuildContext context,
     CollectionDetailData detail,
     PlayerController controller, {
     required bool mobile,
     required double width,
+    double? artSide,
   }) {
-    final cover = detail.resizedCover(420);
+    final cover = _sleeve;
     final colorScheme = context.colorScheme;
-    final side = ((width - 400.0) / 25.0 + 184.0).clamp(184.0, 196.0);
+    final side =
+        artSide ??
+        (mobile
+            ? (width * .47).clamp(164.0, 222.0)
+            : (width * .34).clamp(188.0, 264.0));
 
-    final coverBox = DecoratedBox(
-      decoration: ShapeDecoration(
-        shape: AppShape.all(22),
-        shadows: const [
-          BoxShadow(
-            color: Color(0x36000000),
-            blurRadius: 28,
-            offset: Offset(0, 12),
-          ),
-        ],
-      ),
-      child: ClipRSuperellipse(
-        borderRadius: BorderRadius.circular(22),
-        child: SizedBox(
-          width: side,
-          height: side,
-          child: (cover != null && cover.isNotEmpty)
-              ? Image.network(cover, fit: BoxFit.cover)
-              : ColoredBox(
-                  color: _palette.primary,
-                  child: const Center(
-                    child: GlyphIcon(
-                      MusicGlyphs.heartSolid,
-                      size: 56,
-                      color: Color(0xFFFFFFFF),
+    final coverBox = ArtworkHero(
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          shape: AppShape.all(FlowRadius.album),
+          shadows: const [
+            BoxShadow(
+              color: Color(0x36000000),
+              blurRadius: 28,
+              offset: Offset(0, 12),
+            ),
+          ],
+        ),
+        child: ClipRSuperellipse(
+          borderRadius: BorderRadius.circular(FlowRadius.album),
+          child: SizedBox(
+            width: side,
+            height: side,
+            child: (cover != null && cover.isNotEmpty)
+                ? MusicArtwork.network(cover)
+                : ColoredBox(
+                    color: _palette.primary,
+                    child: const Center(
+                      child: GlyphIcon(
+                        MusicGlyphs.heartSolid,
+                        size: 56,
+                        color: Color(0xFFFFFFFF),
+                      ),
                     ),
                   ),
-                ),
+          ),
         ),
       ),
     );
 
     final metaColumn = Column(
-      crossAxisAlignment:
-          mobile ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+      crossAxisAlignment: mobile
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
       children: [
         Text(
           detail.title,
@@ -443,12 +451,12 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
           ),
         ],
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment:
-              mobile ? MainAxisAlignment.center : MainAxisAlignment.start,
+        Wrap(
+          alignment: mobile ? WrapAlignment.center : WrapAlignment.start,
           spacing: 12,
+          runSpacing: 10,
           children: [
-            ElasticPress(
+            LiftedPress(
               child: FilledButton(
                 onPressed: detail.tracks.isEmpty
                     ? null
@@ -463,7 +471,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                 ),
               ),
             ),
-            ElasticPress(
+            LiftedPress(
               child: TonalButton(
                 label: '随机播放',
                 glyph: MusicGlyphs.shuffle,
@@ -479,11 +487,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
 
     if (mobile) {
       return Column(
-        children: [
-          coverBox,
-          const SizedBox(height: 18),
-          metaColumn,
-        ],
+        children: [coverBox, const SizedBox(height: 18), metaColumn],
       );
     }
 
@@ -496,6 +500,132 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
       ],
     );
   }
+}
+
+/// Keep one song viewport and scroll position across every window size.
+/// Only the header moves between an inline sliver and a stationary column.
+class _CollectionLayout extends StatelessWidget {
+  const _CollectionLayout({
+    super.key,
+    required this.mobile,
+    required this.top,
+    required this.bottom,
+    required this.inset,
+    required this.songs,
+    required this.information,
+    required this.header,
+    required this.tracks,
+  });
+
+  final bool mobile;
+  final double top, bottom, inset;
+  final ScrollController songs, information;
+  final Widget Function(double width, bool vertical, double? artSide) header;
+  final Widget tracks;
+  static const _physics = BouncingScrollPhysics(
+    parent: AlwaysScrollableScrollPhysics(),
+  );
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final w = box.maxWidth, h = box.maxHeight;
+      final paired = w >= 710 && h >= 548 && (w > h * .94 || w > 1050);
+      final column = math.min(w * .49, (w * .38).clamp(308.0, 420.0));
+      return SpringBuilder(
+        value: paired ? 1 : 0,
+        spring: Springs.size,
+        builder: (context, progress, _) {
+          final split = progress.clamp(0.0, 1.0);
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (split > 0) _sideColumn(column, h, split),
+              Expanded(
+                key: const ValueKey('detail_songs'),
+                child: CustomScrollView(
+                  key: const ValueKey('detail_track_list'),
+                  controller: songs,
+                  physics: _physics,
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.only(top: top + 16),
+                        child: split >= 1
+                            ? null
+                            : _inline(w - column * split, split),
+                      ),
+                    ),
+                    tracks,
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+
+  Widget _sideColumn(double width, double height, double split) {
+    final side = math.min(
+      width - 2 * inset,
+      (height - top - bottom - 209).clamp(184.0, 308.0),
+    );
+    return SizedBox(
+      key: const ValueKey('detail_side_info'),
+      width: width * split,
+      child: ClipRect(
+        clipBehavior: split == 1 ? Clip.none : Clip.hardEdge,
+        child: OverflowBox(
+          alignment: Alignment.topLeft,
+          minWidth: width,
+          maxWidth: width,
+          child: _headerLayer(
+            opacity: split,
+            enabled: split >= .5,
+            child: SingleChildScrollView(
+              controller: information,
+              physics: _physics,
+              padding: EdgeInsets.fromLTRB(inset, top + 24, inset, bottom),
+              child: header(width, true, side),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _inline(double width, double split) => ClipRect(
+    clipBehavior: split == 0 ? Clip.none : Clip.hardEdge,
+    child: Align(
+      heightFactor: 1 - split,
+      alignment: Alignment.topCenter,
+      child: _headerLayer(
+        opacity: 1 - split,
+        enabled: split < .5,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(inset, 0, inset, 20),
+          child: header(width, mobile || width < 530, null),
+        ),
+      ),
+    ),
+  );
+
+  Widget _headerLayer({
+    required double opacity,
+    required bool enabled,
+    required Widget child,
+  }) => IgnorePointer(
+    ignoring: !enabled,
+    child: ExcludeSemantics(
+      excluding: !enabled,
+      child: Fade(
+        opacity: opacity,
+        child: HeroMode(enabled: enabled, child: child),
+      ),
+    ),
+  );
 }
 
 class _DetailTrackRow extends StatelessWidget {
@@ -518,16 +648,18 @@ class _DetailTrackRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
-    final cover = track.resizedCover(128);
 
     return PressSurface(
       fill: isCurrent
           ? colorScheme.primary.withValues(alpha: 0.10)
           : Colors.transparent,
-      shape: AppShape.all(14),
+      shape: AppShape.all(FlowRadius.row),
       onPressed: onPlay,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: const EdgeInsets.symmetric(
+          horizontal: FlowGeometry.rowInset,
+          vertical: 8,
+        ),
         child: Row(
           children: [
             SizedBox(
@@ -546,20 +678,10 @@ class _DetailTrackRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            ClipRSuperellipse(
-              borderRadius: BorderRadius.circular(10),
-              child: (cover != null && cover.isNotEmpty)
-                  ? Image.network(
-                      cover,
-                      width: 44,
-                      height: 44,
-                      fit: BoxFit.cover,
-                    )
-                  : Container(
-                      width: 44,
-                      height: 44,
-                      color: colorScheme.primary.withValues(alpha: 0.15),
-                    ),
+            TrackArtwork(
+              track: track,
+              current: isCurrent,
+              side: FlowGeometry.thumb,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -572,7 +694,9 @@ class _DetailTrackRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: AppTextStyle.subheadline
                         .of(context, emphasized: true)
-                        .copyWith(color: isCurrent ? colorScheme.primary : null),
+                        .copyWith(
+                          color: isCurrent ? colorScheme.primary : null,
+                        ),
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -605,7 +729,7 @@ class _DetailTrackRow extends StatelessWidget {
                       .copyWith(color: colorScheme.primary),
                 ),
               ),
-            ElasticPress(
+            LiftedPress(
               child: PressSurface(
                 fill: Colors.transparent,
                 shape: AppShape.circle,

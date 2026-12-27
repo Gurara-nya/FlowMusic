@@ -52,7 +52,7 @@ END
 
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
-IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
+IDI_APP_ICON            ICON                    "resources\\flow_music.ico"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.gurara" "\0"
-            VALUE "FileDescription", "flowmusic" "\0"
+            VALUE "FileDescription", "FlowMusic" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "flowmusic" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.gurara. All rights reserved." "\0"
             VALUE "OriginalFilename", "flowmusic.exe" "\0"
-            VALUE "ProductName", "flowmusic" "\0"
+            VALUE "ProductName", "FlowMusic" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

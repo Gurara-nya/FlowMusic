@@ -1,7 +1,7 @@
-import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
-import 'package:flutter/scheduler.dart';
+import 'package:prism_ui/prism_ui.dart' show LiquidGlassHost, LiquidGlassScope;
 import 'package:flutter/widgets.dart';
 
 import 'spring.dart';
@@ -17,12 +17,17 @@ class PageStage extends StatefulWidget {
     required this.axis,
     required this.pageBuilder,
     this.distance = 36,
+    this.retainDuringTransition,
   });
 
   final int index;
   final int itemCount;
   final Axis axis;
   final double distance;
+
+  /// Expensive, static pages may be painted once for their trip. Leave
+  /// incoming data views live so arriving images are visible immediately.
+  final bool Function(int index, bool entering)? retainDuringTransition;
   final Widget Function(BuildContext context, int index, bool isActive)
   pageBuilder;
 
@@ -30,82 +35,43 @@ class PageStage extends StatefulWidget {
   State<PageStage> createState() => _PageStageState();
 }
 
-class _Actor {
-  _Actor({required this.shown, required double side}) : target = side;
-
-  bool shown;
-
-  /// Where it rests: 0 on stage, else the side it waits on.
-  double target;
-  final slide = SpringScalar();
-  final fade = SpringScalar();
-
-  double get position => target + slide.x;
-  double get opacity => ((shown ? 1.0 : 0.0) + fade.x).clamp(0.0, 1.0);
-
-  void moveTo({required bool shown, required double side}) {
-    if (this.shown != shown) {
-      fade.x += shown ? -1 : 1;
-      this.shown = shown;
-    }
-    if (target != side) {
-      // Unseen, it changes sides without crossing the stage.
-      if (opacity > 0.001) {
-        slide.x += target - side;
-      } else {
-        slide.stop();
-      }
-      target = side;
-    }
-  }
-}
-
 class _PageStageState extends State<PageStage>
     with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker(_tick);
+  late final _ticker = createTicker(_tick);
   final _clock = StepClock();
-  final _actors = <int, _Actor>{};
-
-  @override
-  void initState() {
-    super.initState();
-    _actors[widget.index] = _Actor(shown: true, side: 0);
-  }
+  final _frames = ValueNotifier<int>(0);
+  late final _layers = MotionLayers<int>(widget.index);
+  late final _offsets = <int, (MotionChannel, MotionChannel)>{
+    widget.index: (MotionChannel(0), MotionChannel(0)),
+  };
 
   @override
   void didUpdateWidget(PageStage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.index == widget.index) {
+    if (widget.index == oldWidget.index &&
+        widget.itemCount == oldWidget.itemCount &&
+        widget.axis == oldWidget.axis) {
       return;
     }
-    final entering = _actors.putIfAbsent(
-      widget.index,
-      () => _Actor(shown: false, side: widget.index > oldWidget.index ? 1 : -1),
-    );
-    if (!entering.shown && entering.opacity <= 0.001) {
-      entering
-        ..target = widget.index > oldWidget.index ? 1 : -1
-        ..slide.stop();
-    }
-    for (final MapEntry(key: index, value: actor) in _actors.entries) {
-      actor.moveTo(
-        shown: index == widget.index,
-        side: index == widget.index
-            ? 0
-            : (index - widget.index).sign.toDouble(),
+    final still = MediaQuery.disableAnimationsOf(context);
+    final horizontal = widget.axis == Axis.horizontal;
+    final direction = (widget.index - oldWidget.index).sign.toDouble();
+    final entered = _layers.weights[widget.index];
+    if (entered == null || (entered.atRest && entered.opacity == 0)) {
+      _offsets[widget.index] = (
+        MotionChannel(horizontal ? direction : 0),
+        MotionChannel(horizontal ? 0 : direction),
       );
-      if (index == widget.index && actor.slide.isAtRest && actor.fade.x < 0) {
-        actor.slide.x = (index - oldWidget.index).sign.toDouble();
-      }
     }
-    if (MediaQuery.disableAnimationsOf(context)) {
-      for (final actor in _actors.values) {
-        actor.slide.stop();
-        actor.fade.stop();
-      }
-      return;
+    _layers.retarget(widget.index, snap: still);
+    for (final entry in _offsets.entries) {
+      final d = (entry.key - widget.index).sign.toDouble();
+      entry.value.$1.to(horizontal ? d : 0, snap: still);
+      entry.value.$2.to(horizontal ? 0 : d, snap: still);
     }
-    if (!_ticker.isActive) {
+    if (still) {
+      _ticker.stop();
+    } else if (!_ticker.isActive) {
       _clock.reset();
       _ticker.start();
     }
@@ -113,62 +79,129 @@ class _PageStageState extends State<PageStage>
 
   void _tick(Duration elapsed) {
     final dt = _clock.advance(elapsed);
-    var moving = false;
-    for (final actor in _actors.values) {
-      moving = actor.slide.step(dt, Springs.page, epsilon: 0.002) || moving;
-      moving = actor.fade.step(dt, Springs.fade, epsilon: 0.004) || moving;
+    var moving = _layers.advance(dt, spring: Springs.transition);
+    for (final (x, y) in _offsets.values) {
+      moving = x.step(dt, Springs.page) || moving;
+      moving = y.step(dt, Springs.page) || moving;
     }
-    if (!moving) {
-      _ticker.stop();
-    }
-    setState(() {});
+    if (!moving) _ticker.stop();
+    _frames.value++;
   }
 
   @override
   void dispose() {
     _ticker.dispose();
+    _frames.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    clipBehavior: Clip.none,
+    children: [
+      for (final entry in _layers.weights.entries)
+        if (entry.key < widget.itemCount) _page(entry.key, entry.value),
+    ],
+  );
+
+  Widget _page(int index, MotionChannel channel) {
+    final active = index == widget.index;
+    final (x, y) = _offsets[index]!;
+    return ValueListenableBuilder<int>(
+      key: ValueKey(index),
+      valueListenable: _frames,
+      // Navigator, scroll view and controller bindings are not part of the
+      // frame loop. They rebuild once when their selected state changes.
+      child: ExcludeSemantics(
+        excluding: !active,
+        child: IgnorePointer(
+          ignoring: !active,
+          child: RepaintBoundary(
+            child: widget.pageBuilder(context, index, active),
+          ),
+        ),
+      ),
+      builder: (context, _, child) {
+        final parked = !active && channel.atRest;
+        return _Parked(
+          offstage: parked,
+          child: Transform.translate(
+            offset: Offset(x.value, y.value) * widget.distance,
+            child: _KeptMedia(
+              parked: parked,
+              child: widget.retainDuringTransition == null
+                  ? Fade(opacity: channel.fadeThrough, child: child!)
+                  : _PagePicture(
+                      opacity: channel.fadeThrough,
+                      retain:
+                          channel.opacity > .001 &&
+                          channel.opacity < .995 &&
+                          widget.retainDuringTransition!(index, active),
+                      child: child!,
+                    ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The picture belongs to this particular tab and is released before the
+/// page parks. Touching an incoming page immediately returns to live paint.
+class _PagePicture extends StatefulWidget {
+  const _PagePicture({
+    required this.retain,
+    required this.opacity,
+    required this.child,
+  });
+  final double opacity;
+  final bool retain;
+  final Widget child;
+  @override
+  State<_PagePicture> createState() => _PagePictureState();
+}
+
+class _PagePictureState extends State<_PagePicture> {
+  final _controller = SnapshotController();
+  bool _contact = false;
+  @override
+  void didUpdateWidget(_PagePicture oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.retain) _contact = false;
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final indexes = _actors.keys.toList()..sort();
-    // The one coming in lies on top.
-    indexes
-      ..remove(widget.index)
-      ..add(widget.index);
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        for (final index in indexes)
-          _buildPage(context, index, _actors[index]!),
-      ],
-    );
-  }
-
-  Widget _buildPage(BuildContext context, int index, _Actor actor) {
-    final active = index == widget.index;
-    final opacity = actor.opacity;
-    // The page leaving clears the stage before the other has fully come.
-    final shown = active
-        ? Curves.easeOut.transform(opacity)
-        : math.max(0.0, opacity * 1.6 - 0.6);
-    final travel = widget.distance * actor.position;
-    final parked = !active && opacity <= 0.001;
-    return _Parked(
-      key: ValueKey(index),
-      offstage: parked,
+    if (!ui.ImageFilter.isShaderFilterSupported) {
+      return Fade(opacity: widget.opacity, child: widget.child);
+    }
+    final frozen = widget.retain && !_contact;
+    _controller.allowSnapshotting = frozen;
+    // A retained page is a single image. Blend it directly instead of
+    // filtering it offscreen. Keep both wrappers mounted on reversals.
+    return Listener(
+      onPointerDown: (_) {
+        if (_controller.allowSnapshotting) setState(() => _contact = true);
+      },
       child: Fade(
-        opacity: shown,
-        child: Transform.translate(
-          offset: widget.axis == Axis.vertical
-              ? Offset(0, travel)
-              : Offset(travel, 0),
-          child: IgnorePointer(
-            ignoring: !active,
-            child: _KeptMedia(
-              parked: parked,
-              child: widget.pageBuilder(context, index, active),
+        opacity: frozen ? 1 : widget.opacity,
+        child: Opacity(
+          opacity: frozen ? widget.opacity : 1,
+          child: SnapshotWidget(
+            mode: SnapshotMode.permissive,
+            controller: _controller,
+            autoresize: true,
+            child: LiquidGlassHost(
+              enabled: LiquidGlassScope.of(context),
+              child: widget.child,
             ),
           ),
         ),
@@ -205,7 +238,7 @@ class _KeptMediaState extends State<_KeptMedia> {
 /// navigator does with the pages under the topmost one. Following the window,
 /// it would only slow down the page that is seen, and its springs stand still.
 class _Parked extends Offstage {
-  const _Parked({super.key, required super.offstage, required super.child});
+  const _Parked({required super.offstage, required super.child});
 
   @override
   RenderOffstage createRenderObject(BuildContext context) =>

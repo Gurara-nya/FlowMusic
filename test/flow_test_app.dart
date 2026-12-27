@@ -281,6 +281,7 @@ class FlowTestApp {
     Size size = wide,
     TargetPlatform platform = TargetPlatform.windows,
     bool withInitialTrack = true,
+    NeteaseClient? client,
   }) async {
     debugDefaultTargetPlatformOverride = platform;
     tester.view
@@ -299,7 +300,7 @@ class FlowTestApp {
     final state = ProviderContainer(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
-        neteaseClientProvider.overrideWithValue(FakeNeteaseClient()),
+        neteaseClientProvider.overrideWithValue(client ?? FakeNeteaseClient()),
         audioEngineEnabledProvider.overrideWithValue(false),
       ],
     );

@@ -1,0 +1,5 @@
+<resources>
+    <!-- Keep the first Android frame in the same graphite family as the
+         default player before Flutter has loaded saved appearance settings. -->
+    <color name="flow_launch">#151418</color>
+</resources>

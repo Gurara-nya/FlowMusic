@@ -133,6 +133,26 @@ mixin DragBackRouteMixin<T> on ModalRoute<T> {
         _popReach * _dragBackExtent.width;
   }
 
+  /// Routes with a heavier surface can tune the release independently
+  /// of the short spring that follows a finger.
+  @protected
+  SpringDescription get dragBackReleaseSpring => _releaseSpring;
+
+  /// A clipped surface has no visible overdrag once it fills its viewport.
+  @protected
+  bool get dragBackStopsAtEdge => false;
+
+  /// Take over the unused part of a gesture won by an inner vertical list.
+  /// This runs the same interactive transition (including heroes) as the
+  /// route recognizer, without a second arena or synthetic pointer events.
+  Drag? beginVerticalDragBack(Offset globalPosition) {
+    if (!dragBackDownward || !_canDragBack || _dragBackHeld) return null;
+    final box = navigator?.context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || box.size.isEmpty) return null;
+    _startDragBack(box.globalToLocal(globalPosition), box.size, Axis.vertical);
+    return _VerticalRouteDrag(this);
+  }
+
   /// Completes once the route rests after the release, or is null if it does.
   @protected
   Future<void>? settleDragBack({required bool pops, required Offset velocity}) {
@@ -149,9 +169,9 @@ mixin DragBackRouteMixin<T> on ModalRoute<T> {
       return _follower!
           .moveTo(
             Offset((1 - target) * width, 0),
-            _releaseSpring,
+            dragBackReleaseSpring,
             velocity: Offset(speed * width, 0),
-            endsOnArrival: pops,
+            endsOnArrival: pops || dragBackStopsAtEdge,
           )
           .then((_) {
             if (_follower != null && (pops || !_popped)) {
@@ -164,7 +184,12 @@ mixin DragBackRouteMixin<T> on ModalRoute<T> {
     }
     controller.animateBackWith(
       ArrivingSimulation(
-        SpringSimulation(_releaseSpring, controller.value, target, -speed),
+        SpringSimulation(
+          dragBackReleaseSpring,
+          controller.value,
+          target,
+          -speed,
+        ),
         end: target,
       ),
     );
@@ -293,12 +318,12 @@ mixin DragBackRouteMixin<T> on ModalRoute<T> {
     );
   }
 
-  void _endDragBack(Offset velocity) {
+  void _endDragBack(Offset velocity, {bool cancelled = false}) {
     final navigator = this.navigator!;
     _dragBackHeld = false;
     _follower!.stop();
     final pops = isCurrent
-        ? dragBackPops(_dragBackTranslation, velocity)
+        ? !cancelled && dragBackPops(_dragBackTranslation, velocity)
         : _popped;
     final settled = settleDragBack(pops: pops, velocity: velocity);
     // A route that has left, popped or replaced, no longer stands between the
@@ -460,13 +485,21 @@ class _DragBackDetectorState extends State<_DragBackDetector> {
       return;
     }
     _dragging = false;
-    widget.route._endDragBack(Offset.zero);
+    widget.route._endDragBack(Offset.zero, cancelled: true);
   }
 
   @override
   Widget build(BuildContext context) {
     return Listener(
       onPointerDown: _handlePointerDown,
+      // An accepted Flutter drag reports an end for an OS cancellation.
+      // Restore before that end can turn a long cancelled pull into a pop.
+      onPointerCancel: (_) {
+        if (widget.route._dragBackHeld) {
+          _dragging = false;
+          widget.route._endDragBack(Offset.zero, cancelled: true);
+        }
+      },
       behavior: HitTestBehavior.translucent,
       child: widget.child,
     );
@@ -667,5 +700,31 @@ class _DragFollower {
   void dispose() {
     _ticker.dispose();
     _settle();
+  }
+}
+
+class _VerticalRouteDrag implements Drag {
+  _VerticalRouteDrag(this._route);
+
+  final DragBackRouteMixin<dynamic> _route;
+
+  bool get _held =>
+      _route._dragBackHeld &&
+      _route._follower != null &&
+      _route.navigator != null;
+
+  @override
+  void update(DragUpdateDetails details) {
+    if (_held) _route._updateDragBack(Offset(0, details.delta.dy));
+  }
+
+  @override
+  void end(DragEndDetails details) {
+    if (_held) _route._endDragBack(details.velocity.pixelsPerSecond);
+  }
+
+  @override
+  void cancel() {
+    if (_held) _route._endDragBack(Offset.zero, cancelled: true);
   }
 }

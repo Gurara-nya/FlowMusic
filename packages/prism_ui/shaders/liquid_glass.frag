@@ -85,6 +85,7 @@ uniform vec4 uPillCenters[3];
 // but for the width of a pixel: no bevel, highlight, line or parted color.
 // Empty where the rim is to be worked out throughout.
 uniform vec4 uInner;
+// Negative U means the already-blurred local color drives contrast.
 uniform vec3 uContrastUvFade;
 uniform sampler2D uTexture;
 uniform sampler2D uContrast;
@@ -487,7 +488,19 @@ void main() {
   }
 
   float clash = 0.0;
-  if (uGlow.w != 0.0) {
+  if (uContrastUvFade.x < 0.0 && uGlow.w != 0.0) {
+    // Soft-knee only the conflicting end of the range. Brightness is
+    // estimated after saturation and before the rim and the contact light.
+    color = clamp(color, 0.0, 1.0);
+    vec3 mixed = mix(color, uTint.rgb, uTint.a);
+    vec3 risk = uGlow.w < 0.0 ? mixed : (1.0 - mixed);
+    vec3 target = uGlow.w < 0.0 ? uTint.rgb : (1.0 - uTint.rgb);
+    float peak = max(max(risk.r, risk.g), risk.b);
+    float level = mix(dot(risk, kLuma), peak, 0.26);
+    float excess = max(0.0, level - 0.224);
+    float knee = excess * excess / (0.105 + excess);
+    clash = clamp(knee / max(0.001, level - dot(target, kLuma)), 0.0, 1.0);
+  } else if (uGlow.w != 0.0) {
     vec4 behind = veiled(texture(uContrast, uContrastUvFade.xy));
     float behindLuma = dot(behind.rgb / max(behind.a, 1e-4), kLuma);
     clash = clamp(

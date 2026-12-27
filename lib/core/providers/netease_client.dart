@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 
 import '../models/lyric_models.dart';
@@ -10,10 +11,7 @@ import 'music_provider.dart';
 import 'netease_crypto.dart';
 
 class QrLoginTicket {
-  const QrLoginTicket({
-    required this.unikey,
-    required this.qrContentUrl,
-  });
+  const QrLoginTicket({required this.unikey, required this.qrContentUrl});
 
   final String unikey;
   final String qrContentUrl;
@@ -126,7 +124,8 @@ class NeteaseClient implements MusicProvider {
       'os': 'pc',
       'appver': '3.0.18.203152',
       'deviceId': _anonymousDeviceId,
-      if (forEapi) 'osver': 'Microsoft-Windows-11-Professional-build-26200-64bit',
+      if (forEapi)
+        'osver': 'Microsoft-Windows-11-Professional-build-26200-64bit',
       ..._cookies,
     };
     return merged.entries.map((e) => '${e.key}=${e.value}').join('; ');
@@ -140,7 +139,15 @@ class NeteaseClient implements MusicProvider {
       ...data,
       'csrf_token': _cookies['__csrf'] ?? '',
     };
-    final encrypted = NeteaseCrypto.weapi(payload);
+    // The discovery requests start inside the first build. Only the
+    // serializable form goes to the worker. Keep credentials in the HTTP
+    // header consistent with the payload if the active account changes.
+    final cookie = _buildCookieHeader();
+    final encrypted = await compute(
+      NeteaseCrypto.weapi,
+      payload,
+      debugLabel: 'music.request',
+    );
     final uri = Uri.parse('https://music.163.com$path');
 
     final resp = await _http
@@ -151,7 +158,7 @@ class NeteaseClient implements MusicProvider {
             'Referer': 'https://music.163.com/',
             'Origin': 'https://music.163.com',
             'Content-Type': 'application/x-www-form-urlencoded',
-            'Cookie': _buildCookieHeader(),
+            'Cookie': cookie,
           },
           body: encrypted,
         )
@@ -181,11 +188,7 @@ class NeteaseClient implements MusicProvider {
       if (_cookies['MUSIC_U'] != null) 'MUSIC_U': _cookies['MUSIC_U'],
     };
 
-    final payload = <String, dynamic>{
-      ...data,
-      'header': header,
-      'e_r': false,
-    };
+    final payload = <String, dynamic>{...data, 'header': header, 'e_r': false};
 
     final encrypted = NeteaseCrypto.eapi(apiPath, payload);
     final eapiEndpoint = apiPath.replaceFirst('/api/', '/eapi/');
@@ -229,9 +232,8 @@ class NeteaseClient implements MusicProvider {
 
   void _absorbSetCookie(String? setCookieHeader) {
     if (setCookieHeader == null || setCookieHeader.isEmpty) return;
-    final tokenMatches = RegExp(
-      r'(MUSIC_U|__csrf|NMTID)=([^;,\s]+)',
-    ).allMatches(setCookieHeader);
+    final tokenMatches = RegExp(r'(MUSIC_U|__csrf|NMTID)=([^;,\s]+)')
+        .allMatches(setCookieHeader);
     var changed = false;
     for (final m in tokenMatches) {
       final key = m.group(1)!;
@@ -248,7 +250,14 @@ class NeteaseClient implements MusicProvider {
     }
   }
 
-  Map<String, dynamic> _decodeJson(List<int> bytes) {
+  static Future<Map<String, dynamic>> _decodeJson(List<int> bytes) async {
+    // Small replies such as playback flags can finish immediately. Keep
+    // large discovery and collection replies out of the animation loop.
+    if (bytes.length < 32 * 1024) return _parseJson(bytes);
+    return compute(_parseJson, bytes, debugLabel: 'music.catalog');
+  }
+
+  static Map<String, dynamic> _parseJson(List<int> bytes) {
     final text = utf8.decode(bytes, allowMalformed: true);
     final decoded = jsonDecode(text);
     if (decoded is Map<String, dynamic>) return decoded;
@@ -305,7 +314,7 @@ class NeteaseClient implements MusicProvider {
           .timeout(const Duration(seconds: 10));
 
       _absorbSetCookie(resp.headers['set-cookie']);
-      final json = _decodeJson(resp.bodyBytes);
+      final json = await _decodeJson(resp.bodyBytes);
       final code = (json['code'] as num?)?.toInt() ?? 0;
       final msg = (json['message'] ?? '').toString();
 
@@ -876,42 +885,13 @@ class NeteaseClient implements MusicProvider {
     bool preferAmllTtml = true,
   }) async {
     final futures = <Future<Object?>>[
-      _fetchNeteaseLyricsPayload(track.id),
+      _lyricsForTrack(track.id),
       if (preferAmllTtml) _amllClient.fetchForNeteaseId(track),
     ];
 
     final results = await Future.wait(futures);
-    final neteaseJson = results[0] as Map<String, dynamic>?;
+    final neteaseParsed = results[0] as ParsedLyrics;
     final amllParsed = preferAmllTtml ? results[1] as ParsedLyrics? : null;
-
-    ParsedLyrics neteaseParsed = ParsedLyrics.empty;
-    if (neteaseJson != null) {
-      String? block(String key) {
-        final obj = neteaseJson[key];
-        if (obj is Map<String, dynamic>) {
-          return obj['lyric']?.toString();
-        }
-        return null;
-      }
-
-      String? contributor;
-      final lyricUser = neteaseJson['lyricUser'];
-      if (lyricUser is Map<String, dynamic>) {
-        contributor = lyricUser['nickname']?.toString();
-      }
-
-      neteaseParsed = LyricsParser.fromNeteasePayload(
-        yrc: block('yrc'),
-        lrc: block('lrc'),
-        tlyric: block('tlyric'),
-        romalrc: block('romalrc'),
-        ytlrc: block('ytlrc'),
-        yromalrc: block('yromalrc'),
-        isInstrumental: neteaseJson['pureMusic'] == true ||
-            neteaseJson['nolyric'] == true,
-        contributor: contributor,
-      );
-    }
 
     // Prefer curated AMLL TTML word-synced lyrics when present, backfilling
     // translation/romaji from NetEase if the TTML file lacked them!
@@ -924,6 +904,40 @@ class NeteaseClient implements MusicProvider {
     }
 
     return neteaseParsed;
+  }
+
+  Future<ParsedLyrics> _lyricsForTrack(int id) async {
+    final json = await _fetchNeteaseLyricsPayload(id);
+    if (json == null) return ParsedLyrics.empty;
+    return compute(_parseLyrics, json, debugLabel: 'music.wordTiming');
+  }
+
+  static ParsedLyrics _parseLyrics(Map<String, dynamic> neteaseJson) {
+    String? block(String key) {
+      final obj = neteaseJson[key];
+      if (obj is Map<String, dynamic>) {
+        return obj['lyric']?.toString();
+      }
+      return null;
+    }
+
+    String? contributor;
+    final lyricUser = neteaseJson['lyricUser'];
+    if (lyricUser is Map<String, dynamic>) {
+      contributor = lyricUser['nickname']?.toString();
+    }
+
+    return LyricsParser.fromNeteasePayload(
+      yrc: block('yrc'),
+      lrc: block('lrc'),
+      tlyric: block('tlyric'),
+      romalrc: block('romalrc'),
+      ytlrc: block('ytlrc'),
+      yromalrc: block('yromalrc'),
+      isInstrumental:
+          neteaseJson['pureMusic'] == true || neteaseJson['nolyric'] == true,
+      contributor: contributor,
+    );
   }
 
   ParsedLyrics _mergeSecondaryTranslations(

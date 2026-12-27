@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
-import 'package:prism_ui/icons/icons.dart' show Glyph;
+import 'package:prism_ui/icons/icons.dart' show Glyph, GlyphPainter;
 import 'package:flowmusic/ui/motion/spring.dart';
 import 'package:prism_ui/liquid_glass.dart' show LiquidGlassFade;
 
@@ -221,7 +221,8 @@ class JumpWatch {
         if (painter == null) {
           return null;
         }
-        return '${painter.runtimeType}'.endsWith('GlyphPainter')
+        if (painter is GlyphPainter) return '[glyph ${_nameOf(painter.glyph)}]';
+        return '${painter.runtimeType}' == '_CaptionGlyphPainter'
             ? '[glyph ${_nameOf((painter as dynamic).glyph as Object)}]'
             : '[${painter.runtimeType}]';
     }

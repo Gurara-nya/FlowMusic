@@ -162,7 +162,13 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
     this.bareSource = false,
     this.modal = true,
     this.avoid,
-  }) : super(requestFocus: modal ? null : false);
+    this.durationScale = 1,
+  }) : assert(durationScale >= 0),
+       super(requestFocus: modal ? null : false);
+
+  // Stretch the outer clock only. Geometry, glyphs and the hand-off to the
+  // source snapshot still reach each keyframe at the same fraction.
+  final double durationScale;
 
   final WidgetBuilder builder;
 
@@ -200,11 +206,12 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
   bool get barrierDismissible => true;
 
   @override
-  Duration get transitionDuration => _openDuration;
+  Duration get transitionDuration => _openDuration * durationScale;
 
   @override
   Duration get reverseTransitionDuration =>
-      sourceImage == null ? _shrinkDuration : _dismissDuration;
+      (sourceImage == null ? _shrinkDuration : _dismissDuration) *
+      durationScale;
 
   // A controller reverses over the share of its duration it had run, so a
   // popup closed while opening would rush the return its morph times in full.
@@ -1378,7 +1385,10 @@ class PopupAnchor extends StatefulWidget {
     required this.popupBuilder,
     this.placement = PopupPlacement.overAnchorEnd,
     this.bare = false,
-  });
+    this.durationScale = 1,
+  }) : assert(durationScale >= 0);
+
+  final double durationScale;
 
   final Widget Function(PopupOpen open) targetBuilder;
 
@@ -1564,6 +1574,9 @@ class _PopupAnchorState extends State<PopupAnchor> {
       sourceColor: widget.bare ? Colors.transparent : _sourceColor(),
       sourceImage: snapshot,
       bareSource: widget.bare,
+      durationScale: MediaQuery.disableAnimationsOf(context)
+          ? 0
+          : widget.durationScale,
     );
     overlayNavigatorOf(context).push(route);
     void reveal() {

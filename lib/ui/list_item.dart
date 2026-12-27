@@ -6,6 +6,8 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import 'motion/spring.dart';
+
 sealed class _ListItemAction {
   const _ListItemAction();
 }
@@ -382,6 +384,7 @@ class ListItem<T> extends StatelessWidget {
           onTap: () => openMenu?.call(),
           trailingInset: _OptionsValueButton.endInset,
           trailing: PopupAnchor(
+            durationScale: Springs.menuDurationScale,
             bare: true,
             targetBuilder: (open) {
               openMenu = open;

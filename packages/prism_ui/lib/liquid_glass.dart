@@ -61,11 +61,16 @@ class LiquidGlassScope extends InheritedWidget {
     super.key,
     required this.enabled,
     this.quality = LiquidGlassQuality.ultra,
+    this.localContrast = false,
     required super.child,
   });
 
   final bool enabled;
   final LiquidGlassQuality quality;
+
+  /// Adapt the tint directly from the blurred backdrop for moving scenes.
+  /// A separate average-luminance capture is then unnecessary.
+  final bool localContrast;
 
   static bool of(BuildContext context) => _of(context)?.enabled ?? false;
 
@@ -77,7 +82,9 @@ class LiquidGlassScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(LiquidGlassScope oldWidget) =>
-      enabled != oldWidget.enabled || quality != oldWidget.quality;
+      enabled != oldWidget.enabled ||
+      quality != oldWidget.quality ||
+      localContrast != oldWidget.localContrast;
 }
 
 /// Keeps the panes below on one level, as iOS's GlassEffectContainer does.
@@ -104,6 +111,7 @@ class LiquidGlassStyle {
   const LiquidGlassStyle({
     required this.tint,
     this.contrast = 0,
+    this.localContrast = false,
     this.blur = 2.5,
     this.haze = 0,
     this.hazeBlur = 0,
@@ -150,6 +158,31 @@ class LiquidGlassStyle {
             hairline: 0.25,
             hairlineSide: 0.75,
           );
+  }
+
+  /// Navigation and playback controls often span multiple unrelated
+  /// covers. Their contrast must follow the local blurred background.
+  factory LiquidGlassStyle.floatingBar(ColorScheme scheme, {Color? tint}) {
+    final dark = scheme.brightness == Brightness.dark;
+    final tone = Color.lerp(
+      dark ? const Color(0xff303038) : const Color(0xfff7f8fa),
+      scheme.primary,
+      .038,
+    )!;
+    return LiquidGlassStyle(
+      tint: tint ?? tone.withValues(alpha: dark ? .345 : .42),
+      contrast: dark ? -.88 : .86,
+      localContrast: true,
+      blur: 11.5,
+      saturation: 1.44,
+      refraction: 44,
+      dispersion: 1.5,
+      bevel: 16,
+      rim: dark ? .43 : .50,
+      rimWidth: 1.1,
+      rimTail: .09,
+      hairline: dark ? .12 : .25,
+    );
   }
 
   factory LiquidGlassStyle.pill(ColorScheme colorScheme) {
@@ -323,6 +356,10 @@ class LiquidGlassStyle {
   /// How far the tint thickens toward opaque over content much darker, or if
   /// negative much lighter, than it, so what sits on the glass stays legible.
   final double contrast;
+
+  /// Adjust the tint from the blurred texel rather than a pane-wide average.
+  final bool localContrast;
+  bool get _averageContrast => !localContrast && contrast != 0;
   final double blur;
 
   /// The share of the backdrop seen through [hazeBlur] rather than [blur].
@@ -381,6 +418,7 @@ class LiquidGlassStyle {
   LiquidGlassStyle copyWith({
     Color? tint,
     double? contrast,
+    bool? localContrast,
     double? blur,
     double? haze,
     double? hazeBlur,
@@ -402,6 +440,7 @@ class LiquidGlassStyle {
   }) => LiquidGlassStyle(
     tint: tint ?? this.tint,
     contrast: contrast ?? this.contrast,
+    localContrast: localContrast ?? this.localContrast,
     blur: blur ?? this.blur,
     haze: haze ?? this.haze,
     hazeBlur: hazeBlur ?? this.hazeBlur,
@@ -431,6 +470,7 @@ class LiquidGlassStyle {
     return LiquidGlassStyle(
       tint: Color.lerp(a.tint, b.tint, t)!,
       contrast: between(a.contrast, b.contrast),
+      localContrast: t < .5 ? a.localContrast : b.localContrast,
       blur: between(a.blur, b.blur),
       haze: between(a.haze, b.haze),
       hazeBlur: between(a.hazeBlur, b.hazeBlur),
@@ -475,6 +515,7 @@ class LiquidGlassStyle {
       other is LiquidGlassStyle &&
       other.tint == tint &&
       other.contrast == contrast &&
+      other.localContrast == localContrast &&
       other.blur == blur &&
       other.haze == haze &&
       other.hazeBlur == hazeBlur &&
@@ -497,7 +538,7 @@ class LiquidGlassStyle {
   @override
   int get hashCode => Object.hash(
     tint,
-    contrast,
+    (contrast, localContrast),
     blur,
     haze,
     hazeBlur,
@@ -806,6 +847,12 @@ class LiquidGlass extends StatelessWidget {
   }
 
   /// Stands a button's content on glass, for a button with no fill.
+  static void prewarm() {
+    _GlassProgram.request(_onReady);
+  }
+
+  static void _onReady() {}
+
   /// A pane tinted with what [fillOf] resolves, clear where that is null.
   static ButtonBackground buttonBackground(
     ColorScheme colorScheme,
@@ -826,10 +873,15 @@ class LiquidGlass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final group = LiquidGlassGroup._of(context);
+    final resolved =
+        style._averageContrast &&
+            (LiquidGlassScope._of(context)?.localContrast ?? false)
+        ? style.copyWith(localContrast: true)
+        : style;
     if (glow case final glow?) {
       return _LiquidGlassPane(
         group: group,
-        style: style,
+        style: resolved,
         borderRadius: borderRadius,
         shadows: shadows,
         press: 0,
@@ -846,7 +898,7 @@ class LiquidGlass extends StatelessWidget {
       curve: Curves.easeOut,
       builder: (context, press, child) => _LiquidGlassPane(
         group: group,
-        style: style,
+        style: resolved,
         borderRadius: borderRadius,
         shadows: shadows,
         press: press,
@@ -1541,7 +1593,8 @@ class _LiquidGlassLayer extends Layer {
       final uniforms = <double>[
         ..._uniformsToShape(atlas, -rect.topLeft, mapping, rect.size, style),
         ..._cachedLook(look),
-        contrastUv?.dx ?? 0,
+        // Negative U selects local contrast, without a separate texture.
+        style.localContrast ? -1 : (contrastUv?.dx ?? 0),
         contrastUv?.dy ?? 0,
         fade,
       ];
@@ -1649,9 +1702,14 @@ class _LiquidGlassLayer extends Layer {
     bool overCapture = false,
   }) {
     final tint = style.tint;
+    // A non-Impeller renderer can frost the sampled page, but cannot
+    // run the per-texel contrast curve. Keep text readable there too.
+    final alpha = style.localContrast
+        ? math.max(tint.a, style.contrast < 0 ? .56 : .51)
+        : tint.a;
     final fill = Paint()
       ..color = tint.withValues(
-        alpha: (overCapture ? tint.a : math.min(1.0, tint.a + 0.2)) * fade,
+        alpha: (overCapture ? alpha : math.min(1.0, alpha + 0.2)) * fade,
       );
     final rim = style.rim * fade;
     final stroke = Paint()

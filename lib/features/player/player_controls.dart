@@ -1,0 +1,796 @@
+part of 'now_playing_page.dart';
+
+class _PlayerCaption extends StatelessWidget {
+  const _PlayerCaption({
+    required this.track,
+    required this.foreground,
+    required this.compact,
+    required this.like,
+    required this.onOpen,
+  });
+  final Track track;
+  final Color foreground;
+  final double compact;
+  final Widget like;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitle = foreground.withValues(alpha: .72);
+    final show = 1 - compact;
+    final byline = TextStyle(
+      color: subtitle,
+      height: 1.2,
+      fontSize: ui.lerpDouble(15, 12.5, compact),
+      fontWeight: FontWeight.w500,
+    );
+    return Row(
+      children: [
+        Expanded(
+          child: GestureDetector(
+            onTap: onOpen,
+            behavior: HitTestBehavior.opaque,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ChangingText(
+                  track.name,
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: ui.lerpDouble(23, 15.5, compact),
+                    height: 1.20,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -.2,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                // The artist and album share a baseline and change together.
+                // A shorter incoming artist must not move the outgoing album.
+                SpringSwap(
+                  resizes: false,
+                  child: LayoutBuilder(
+                    key: ValueKey((track.artistNames, track.album.name)),
+                    builder: (context, box) => Row(
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: box.maxWidth),
+                          child: Text(
+                            track.artistNames,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: byline,
+                          ),
+                        ),
+                        if (track.album.name.isNotEmpty)
+                          Expanded(
+                            child: Text(
+                              ' · ${track.album.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: byline.copyWith(
+                                color: subtitle.withValues(
+                                  alpha: subtitle.a * show,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SizedBox(
+          width: show * 52,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: IgnorePointer(
+              ignoring: show < .65,
+              child: Fade(
+                opacity: show,
+                child: FittedBox(fit: BoxFit.scaleDown, child: like),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DockExtras extends StatelessWidget {
+  const _DockExtras({
+    required this.ink,
+    required this.like,
+    required this.badge,
+  });
+  final Color ink;
+  final Widget like;
+  final String? badge;
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(
+        child: Padding(
+          padding: const EdgeInsets.only(right: 7),
+          child: ChangingText(
+            badge ?? '',
+            textAlign: TextAlign.right,
+            style: AppTextStyle.caption2
+                .of(context, emphasized: true)
+                .copyWith(color: ink.withValues(alpha: .75)),
+          ),
+        ),
+      ),
+      like,
+    ],
+  );
+}
+
+/// One amount drives the label and the sleeve. It has no dependency on
+/// seek, volume or sheet motion; their gesture arenas stay independent.
+class _RecordSwipe extends SpringValue {
+  _RecordSwipe(this.player, TickerProvider vsync)
+    : super(
+        vsync: vsync,
+        value: 0,
+        spring: const SpringSpec(132, .78),
+        epsilon: .05,
+      );
+
+  final PlayerController player;
+  int? _epoch;
+  double _start = 0;
+
+  void begin(DragStartDetails event) {
+    _epoch = player.timeline.epoch;
+    _start = value;
+    jumpTo(_start);
+  }
+
+  void move(DragUpdateDetails event) {
+    if (_epoch != null) jumpTo(value + event.delta.dx);
+  }
+
+  void cancel() {
+    if (_epoch == null) return;
+    _epoch = null;
+    settle(0, velocity: 0);
+  }
+
+  void release(DragEndDetails event) {
+    if (_epoch == null) return;
+    final current = _epoch == player.timeline.epoch;
+    _epoch = null;
+    final velocity = event.primaryVelocity ?? 0;
+    final distance = value - _start;
+    final projected = distance + .09 * velocity;
+    if (current && distance.abs() >= 10 && projected.abs() > 66) {
+      HapticFeedback.lightImpact();
+      if (projected < 0) {
+        player.next();
+      } else {
+        player.previous(restartIfPlayed: false);
+      }
+    }
+    settle(0, velocity: velocity.clamp(-1250, 1250));
+  }
+}
+
+class _RecordHandle extends StatelessWidget {
+  const _RecordHandle({
+    required this.motion,
+    required this.child,
+    this.sleeve = false,
+    this.travel = 10,
+  });
+  final _RecordSwipe motion;
+  final Widget child;
+  final bool sleeve;
+  final double travel;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return Listener(
+      onPointerCancel: (_) => motion.cancel(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: motion.begin,
+        onHorizontalDragUpdate: motion.move,
+        onHorizontalDragEnd: motion.release,
+        onHorizontalDragCancel: motion.cancel,
+        child: AnimatedBuilder(
+          animation: motion,
+          child: child,
+          builder: (context, child) {
+            final amount = reduced
+                ? 0.0
+                : motion.value / (motion.value.abs() + 80);
+            return Transform.translate(
+              transformHitTests: false,
+              offset: Offset(amount * travel, 0),
+              child: sleeve
+                  ? Transform.rotate(
+                      angle: amount * .048,
+                      child: Transform.scale(
+                        scale: 1 - .085 * amount.abs(),
+                        child: child,
+                      ),
+                    )
+                  : child,
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _BreathingArtwork extends StatelessWidget {
+  const _BreathingArtwork({
+    required this.track,
+    required this.side,
+    required this.radius,
+    required this.compact,
+    required this.isPlaying,
+    required this.onTap,
+  });
+
+  final Track track;
+  final double side, radius, compact;
+  final bool isPlaying;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: SpringBuilder(
+        value: isPlaying ? 1.0 : .89 + .11 * compact,
+        spring: Springs.lively,
+        builder: (context, scale, child) {
+          final spread = ((scale - .89) / .11).clamp(0.0, 1.0);
+          return Transform.scale(
+            scale: scale,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: AppShape.all(radius),
+                shadows: [
+                  BoxShadow(
+                    color: const Color(0xff000000).withValues(
+                      alpha: (.24 + .14 * spread) * (1 - compact * .85),
+                    ),
+                    blurRadius: 22 + 22 * spread,
+                    offset: Offset(0, 10 + 10 * spread),
+                  ),
+                ],
+              ),
+              child: child,
+            ),
+          );
+        },
+        child: ClipRSuperellipse(
+          borderRadius: BorderRadius.circular(radius),
+          child: MusicArtwork.network(
+            track.resizedCover(512),
+            width: side,
+            height: side,
+            placeholder: const ColoredBox(
+              color: Color(0x33FFFFFF),
+              child: Center(
+                child: GlyphIcon(
+                  MusicGlyphs.musicNote,
+                  size: 36,
+                  color: Color(0x88FFFFFF),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GlowingInlineBar extends StatefulWidget {
+  const _GlowingInlineBar({required this.value, required this.onChanged});
+
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<_GlowingInlineBar> createState() => _GlowingInlineBarState();
+}
+
+class _GlowingInlineBarState extends State<_GlowingInlineBar> {
+  bool _active = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = math.max(1.0, constraints.maxWidth);
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => setState(() => _active = true),
+          onTapCancel: () => setState(() => _active = false),
+          onTapUp: (d) {
+            widget.onChanged((d.localPosition.dx / w).clamp(0.0, 1.0));
+            setState(() => _active = false);
+          },
+          onHorizontalDragStart: (d) {
+            setState(() => _active = true);
+            widget.onChanged((d.localPosition.dx / w).clamp(0.0, 1.0));
+          },
+          onHorizontalDragUpdate: (d) =>
+              widget.onChanged((d.localPosition.dx / w).clamp(0.0, 1.0)),
+          onHorizontalDragEnd: (_) => setState(() => _active = false),
+          onHorizontalDragCancel: () => setState(() => _active = false),
+          child: SizedBox(
+            height: 24,
+            child: SpringBuilder(
+              value: _active ? 1.0 : 0.0,
+              spring: Springs.lively,
+              builder: (context, swell, _) => CustomPaint(
+                painter: _GlowingTrackPainter(
+                  ratio: widget.value.clamp(0.0, 1.0),
+                  swell: swell.clamp(0.0, 1.2),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _GlowingTrackPainter extends CustomPainter {
+  const _GlowingTrackPainter({required this.ratio, required this.swell});
+
+  final double ratio;
+  final double swell;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final trackH = 5.2 + 5.6 * swell;
+    final cy = size.height / 2.0;
+    final radius = Radius.circular(trackH / 2.0);
+    final trackRect = Rect.fromLTWH(0, cy - trackH / 2.0, size.width, trackH);
+
+    // Translucent glass groove
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(trackRect, radius),
+      Paint()..color = const Color(0x38FFFFFF),
+    );
+
+    final fillW = math.max(trackH, size.width * ratio);
+    if (ratio > 0.002) {
+      final fillRect = Rect.fromLTWH(0, cy - trackH / 2.0, fillW, trackH);
+
+      canvas.drawCircle(
+        Offset(fillW, cy),
+        4.4 + 2 * swell,
+        Paint()..color = const Color(0xFFFFFFFF),
+      );
+      // Optical halo glow when pressed/dragged
+      if (swell > 0.02) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(fillRect, radius),
+          Paint()
+            ..color = Color.fromRGBO(255, 255, 255, (0.42 * swell).clamp(0, 1))
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
+        );
+      }
+
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(fillRect, radius),
+        Paint()
+          ..color = Color.fromRGBO(
+            255,
+            255,
+            255,
+            (0.84 + 0.16 * swell).clamp(0.0, 1.0),
+          ),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GlowingTrackPainter oldDelegate) =>
+      oldDelegate.ratio != ratio || oldDelegate.swell != swell;
+}
+
+class _GlassCircleButton extends StatefulWidget {
+  const _GlassCircleButton({
+    required this.glyph,
+    required this.tooltip,
+    required this.onPressed,
+    this.color = const Color(0xFFFFFFFF),
+  });
+
+  final Glyph glyph;
+  final String tooltip;
+  final VoidCallback onPressed;
+  final Color color;
+
+  @override
+  State<_GlassCircleButton> createState() => _GlassCircleButtonState();
+}
+
+class _GlassCircleButtonState extends State<_GlassCircleButton> {
+  var _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.tooltip,
+      child: ElasticPress(
+        child: GestureDetector(
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapCancel: () => setState(() => _pressed = false),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTap: widget.onPressed,
+          child: Plate(
+            radius: null,
+            isPressed: _pressed,
+            padding: EdgeInsets.zero,
+            tintOverride: const Color(0x38202028),
+            child: SizedBox.square(
+              dimension: 40,
+              child: Center(
+                child: ChangingGlyph(
+                  widget.glyph,
+                  size: 19,
+                  color: widget.color,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PrimaryOpticalPlayButton extends StatefulWidget {
+  const _PrimaryOpticalPlayButton({
+    required this.isPlaying,
+    required this.isLoading,
+    required this.diameter,
+    required this.activeRadius,
+    required this.fill,
+    required this.foreground,
+    required this.onPressed,
+  });
+
+  final bool isPlaying;
+  final bool isLoading;
+  final double diameter, activeRadius;
+  final Color fill, foreground;
+  final VoidCallback onPressed;
+
+  @override
+  State<_PrimaryOpticalPlayButton> createState() =>
+      _PrimaryOpticalPlayButtonState();
+}
+
+class _PrimaryOpticalPlayButtonState extends State<_PrimaryOpticalPlayButton> {
+  var _pressed = false;
+  bool _busy = false;
+  late bool _playing;
+  Timer? _delay;
+
+  @override
+  void initState() {
+    super.initState();
+    _playing = widget.isPlaying;
+    _syncTransport();
+  }
+
+  @override
+  void didUpdateWidget(_PrimaryOpticalPlayButton old) {
+    super.didUpdateWidget(old);
+    _syncTransport();
+  }
+
+  void _syncTransport() {
+    if (!widget.isLoading) {
+      _delay?.cancel();
+      _delay = null;
+      _playing = widget.isPlaying;
+      _busy = false;
+    } else {
+      // Resolving a cached source shouldn't flash a spinner and change the
+      // shape of the button twice while skipping between playing tracks.
+      _delay ??= Timer(const Duration(milliseconds: 180), () {
+        if (mounted && widget.isLoading) setState(() => _busy = true);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: _busy ? '正在加载' : (_playing ? '暂停' : '播放'),
+      child: ElasticPress(
+        child: GestureDetector(
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapCancel: () => setState(() => _pressed = false),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTap: () {
+            HapticFeedback.lightImpact();
+            widget.onPressed();
+          },
+          child: SpringBuilder(
+            value: _playing ? 1 : 0,
+            spring: Springs.layout,
+            builder: (context, value, _) {
+              final p = value.clamp(0.0, 1.0);
+              return Plate(
+                radius: ui.lerpDouble(
+                  widget.diameter * .5,
+                  widget.activeRadius,
+                  p,
+                ),
+                isPressed: _pressed,
+                padding: EdgeInsets.zero,
+                tintOverride: widget.fill.withValues(alpha: .90),
+                opaqueColor: widget.fill,
+                child: SizedBox.square(
+                  dimension: widget.diameter,
+                  child: Center(
+                    child: SpringSwap(
+                      resizes: false,
+                      alignment: Alignment.center,
+                      child: _busy
+                          ? ActivityIndicator(
+                              size: 26,
+                              color: widget.foreground,
+                            )
+                          : CustomPaint(
+                              key: const ValueKey('play-pause-symbol'),
+                              size: Size.square(widget.diameter * .44),
+                              painter: _PlaybackSymbol(p, widget.foreground),
+                            ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Two round-joined shapes share an edge at rest and separate into Pause.
+/// The button outline and the glyph use exactly the same spring coordinate.
+class _PlaybackSymbol extends CustomPainter {
+  const _PlaybackSymbol(this.progress, this.ink);
+  final double progress;
+  final Color ink;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = progress;
+    double mix(double a, double b) => a + (b - a) * p;
+    final paint = Paint()
+      ..color = ink
+      ..strokeWidth = 2.1
+      ..strokeJoin = StrokeJoin.round;
+    canvas.save();
+    canvas.scale(size.width / 24, size.height / 24);
+    void segment(double x0, double x1, double a, double b) {
+      final path = Path()
+        ..moveTo(x0, 12 - a)
+        ..lineTo(x1, 12 - b)
+        ..lineTo(x1, 12 + b)
+        ..lineTo(x0, 12 + a)
+        ..close();
+      canvas.drawPath(path, paint..style = PaintingStyle.fill);
+      canvas.drawPath(path, paint..style = PaintingStyle.stroke);
+    }
+
+    segment(mix(6, 5.8), mix(12, 8.9), mix(7.8, 7), mix(4.45, 7));
+    segment(mix(12, 15.1), mix(20, 18.2), mix(4.45, 7), mix(0, 7));
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_PlaybackSymbol old) =>
+      old.progress != progress || old.ink != ink;
+}
+
+class _TransportGlowIcon extends StatelessWidget {
+  const _TransportGlowIcon({
+    required this.glyph,
+    required this.size,
+    required this.boxSize,
+    required this.tooltip,
+    required this.onPressed,
+    this.alpha = 1.0,
+    this.active,
+    this.ink = const Color(0xffffffff),
+  });
+
+  final Glyph glyph;
+  final double size;
+  final double boxSize;
+  final String tooltip;
+  final VoidCallback onPressed;
+  final double alpha;
+  final bool? active;
+  final Color ink;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      toggled: active,
+      child: Tooltip(
+        message: tooltip,
+        child: ElasticPress(
+          maxGrowth: active == null ? 8 : 6,
+          child: ElasticHover(
+            child: PressSurface(
+              fill: const Color(0x00000000),
+              shape: AppShape.circle,
+              inkColor: ink.withValues(alpha: .22),
+              onPressed: () {
+                if (active != null) HapticFeedback.selectionClick();
+                onPressed();
+              },
+              child: SizedBox.square(
+                dimension: boxSize,
+                child: SpringBuilder(
+                  value: active == true ? 1 : 0,
+                  spring: Springs.layout,
+                  builder: (context, amount, _) {
+                    final p = amount.clamp(0.0, 1.0);
+                    return Center(
+                      child: DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: ink.withValues(alpha: .20 * p),
+                          shape: AppShape.all(
+                            ui.lerpDouble(
+                              FlowRadius.row,
+                              FlowRadius.thumbnail,
+                              p,
+                            )!,
+                          ),
+                        ),
+                        child: SizedBox.square(
+                          dimension: boxSize * .81,
+                          child: Center(
+                            child: ChangingGlyph(
+                              glyph,
+                              size: size,
+                              color: ink.withValues(
+                                alpha: alpha + (1 - alpha) * p,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Thin optical LiquidGlass PopupMenu for switching AudioQualityLevel.
+class _OpticalQualityMenuButton extends ConsumerWidget {
+  const _OpticalQualityMenuButton({
+    required this.compact,
+    required this.playback,
+    required this.controller,
+  });
+
+  final bool compact;
+  final PlaybackState playback;
+  final PlayerController controller;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final currentQuality =
+        playback.streamInfo?.quality ??
+        ref.watch<AudioQualityLevel>(
+          appSettingsProvider.select((s) => s.preferredQuality),
+        );
+    final fullLabel =
+        playback.streamInfo?.badgeText ??
+        (currentQuality == AudioQualityLevel.hires
+            ? 'Hi-Res'
+            : '${currentQuality.label} ${currentQuality.badge}');
+
+    final badge = compact && currentQuality != AudioQualityLevel.hires
+        ? currentQuality.badge
+        : fullLabel;
+    return PopupAnchor(
+      durationScale: Springs.menuDurationScale,
+      targetBuilder: (open) => Semantics(
+        label: '播放音质 $fullLabel',
+        button: true,
+        onTap: open,
+        excludeSemantics: true,
+        child: ElasticPress(
+          child: GestureDetector(
+            onTap: open,
+            child: Plate(
+              radius: null,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              tintOverride: const Color(0x38202028),
+              child: SpringSize(
+                axis: Axis.horizontal,
+                alignment: Alignment.centerRight,
+                child: ChangingText(
+                  badge,
+                  style: const TextStyle(
+                    color: Color(0xFFFFFFFF),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      popupBuilder: (_) => PopupMenu(
+        items: [
+          for (final q in AudioQualityLevel.values.reversed)
+            PopupMenuItem(
+              label: '${q.label} · ${q.badge}',
+              checked: q == currentQuality,
+              onPressed: () => controller.switchQuality(q),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Uses the actual dock interaction. The compact layout is for the right
+/// column in landscape, where it must fit above the synchronized lyrics.
+class _PlaybackNavigation extends StatelessWidget {
+  const _PlaybackNavigation({
+    required this.selectedIndex,
+    required this.items,
+    required this.onSelect,
+    this.compact = false,
+  });
+  final int selectedIndex;
+  final List<(Glyph, String)> items;
+  final ValueChanged<int> onSelect;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: FloatingNavigationBar(
+      compact: compact,
+      destinations: [
+        for (final (glyph, label) in items)
+          NavigationDockDestination(glyph: glyph, label: label),
+      ],
+      selectedIndex: selectedIndex,
+      onSelected: onSelect,
+    ),
+  );
+}
