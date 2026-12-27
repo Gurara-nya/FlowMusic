@@ -6,6 +6,9 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/spoken/catalog.dart';
+import '../../core/spoken/session.dart';
+import '../../core/spoken/site_reader.dart';
 import '../../core/spoken/ximalaya_site.dart';
 
 /// Session storage is owned by the system web runtime, never copied to Flutter,
@@ -17,6 +20,7 @@ class OfficialView extends StatefulWidget {
     required this.mobile,
     required this.revision,
     required this.onLocation,
+    required this.onPage,
     required this.onFailure,
     required this.onBlocked,
     required this.onLoading,
@@ -27,6 +31,7 @@ class OfficialView extends StatefulWidget {
   final bool mobile;
   final int revision;
   final ValueChanged<String> onLocation;
+  final void Function(Uri, bool) onPage;
   final VoidCallback onFailure, onBlocked;
   final ValueChanged<bool> onLoading;
   final void Function(SpokenRef? page, String title) onPublicPage;
@@ -42,6 +47,67 @@ class OfficialViewState extends State<OfficialView> {
   WebViewEnvironment? _environment;
   int _revision = 0;
   int _navigation = 0;
+  Uri? _origin;
+  bool _mediaStarted = false;
+
+  // Android does not carry a Flutter tap into an HTML media element. Allow
+  // that tap to start playback only for the selected catalogue document.
+  Future<void> _mediaGesture(InAppWebViewController view, bool enable) async {
+    if (!Platform.isAndroid || enable == _mediaStarted) return;
+    try {
+      final settings = await view.getSettings();
+      if (settings == null || !mounted) return;
+      settings.mediaPlaybackRequiresUserGesture = !enable;
+      settings.javaScriptBridgeEnabled = false;
+      await view.setSettings(settings: settings);
+      _mediaStarted = enable;
+    } on Exception {
+      // An older runtime may require a direct tap on the official player.
+    }
+  }
+
+  /// No app-callable JavaScript handler is exposed. Check the location
+  /// here and again inside the page because navigation is asynchronous.
+  Future<Map?> query(
+    SiteAction action, {
+    SpokenRef? episode,
+    int? seconds,
+  }) async {
+    final origin = _origin;
+    final view = _controller;
+    if (view == null || origin == null || !canReadCatalog(origin)) return null;
+    final script = siteRequest(
+      origin,
+      action,
+      episode: episode,
+      seconds: seconds,
+    );
+    if (script == null) return null;
+    final token = _navigation;
+    try {
+      if (action == SiteAction.play ||
+          action == SiteAction.selectEpisode ||
+          action == SiteAction.startPage) {
+        await _mediaGesture(view, true);
+        if (!mounted || token != _navigation || _origin != origin) return null;
+      }
+      final raw = await view
+          .evaluateJavascript(source: script)
+          .timeout(const Duration(seconds: 3));
+      if (!mounted || token != _navigation || _origin != origin) return null;
+      return spokenMap(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _navigation++;
+    if (_controller != null) unawaited(flushSiteSession());
+    _controller = null;
+    super.dispose();
+  }
 
   static Future<WebViewEnvironment> _createEnvironment() async {
     final version = await WebViewEnvironment.getAvailableVersion();
@@ -124,6 +190,18 @@ class OfficialViewState extends State<OfficialView> {
   void _location(WebUri? url, {bool finished = false}) {
     if (!mounted || url == null || !XmSite.allows(url)) return;
     final id = ++_navigation;
+    // Never retain query parameters from the account or payment pages.
+    final safe = Uri(
+      scheme: 'https',
+      host: url.host,
+      pathSegments: url.pathSegments,
+    );
+    _origin = finished && canReadCatalog(safe) ? safe : null;
+    widget.onPage(safe, finished);
+    if (finished &&
+        (safe.path == '/my/subscribed' || safe.host == XmSite.login.host)) {
+      unawaited(flushSiteSession());
+    }
     widget.onLocation(url.host);
     final page = XmSite.reference(url);
     widget.onPublicPage(null, '');
@@ -171,7 +249,9 @@ class OfficialViewState extends State<OfficialView> {
         supportMultipleWindows: false,
         useShouldOverrideUrlLoading: true,
         allowsInlineMediaPlayback: true,
-        mediaPlaybackRequiresUserGesture: true,
+        // Android handles the container's native media controls when the
+        // document first loads. Authentication pages keep direct input.
+        mediaPlaybackRequiresUserGesture: !canReadCatalog(widget.request),
         useWideViewPort: true,
         loadWithOverviewMode: true,
         initialScale: overview
@@ -226,6 +306,7 @@ class OfficialViewState extends State<OfficialView> {
       },
       onLoadStart: (view, url) {
         if (!mounted) return;
+        if (_mediaStarted) unawaited(_mediaGesture(view, false));
         _location(url);
         widget.onLoading(true);
       },

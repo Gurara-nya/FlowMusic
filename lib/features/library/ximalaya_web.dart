@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/messages.dart';
+import '../../core/spoken/session.dart';
 import '../../core/spoken/source.dart';
 import '../../core/spoken/ximalaya_site.dart';
 import '../../ui/ui.dart';
@@ -49,6 +50,9 @@ class _WebPortalState extends ConsumerState<_WebPortal> {
   @override
   Widget build(BuildContext context) {
     final cs = context.colorScheme;
+    final session = ref.watch(spokenSessionProvider);
+    final known =
+        session == SpokenSession.current || session == SpokenSession.remembered;
     final muted = AppTextStyle.footnote
         .of(context)
         .copyWith(color: cs.onSurfaceVariant);
@@ -76,7 +80,7 @@ class _WebPortalState extends ConsumerState<_WebPortal> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '网页登录',
+                        session.title,
                         style: AppTextStyle.title3.of(
                           context,
                           emphasized: true,
@@ -84,7 +88,9 @@ class _WebPortalState extends ConsumerState<_WebPortal> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        '用喜马拉雅 App 扫码。登录和收听都在流光音乐内的喜马拉雅官网进行，登录状态保留在这台设备上。',
+                        known
+                            ? '打开「我的订阅」会在本机验证登录并读取官网当前页的专辑。需要切换账号时，请在官网退出后重新登录。'
+                            : '使用喜马拉雅 App 扫码，登录保留在本机。流光读取官网可见的专辑、分集和播放状态，收听范围由官网决定。',
                         style: muted,
                       ),
                       const SizedBox(height: 16),
@@ -95,7 +101,7 @@ class _WebPortalState extends ConsumerState<_WebPortal> {
                           FilledButton(
                             key: const ValueKey('xm-login'),
                             onPressed: () => _open(XimalayaWeb.login),
-                            child: const Text('在官网登录'),
+                            child: Text(known ? '重新登录' : '在官网登录'),
                           ),
                           TonalButton(
                             key: const ValueKey('xm-subscribed'),
@@ -157,10 +163,10 @@ class _WebPortalState extends ConsumerState<_WebPortal> {
   }
 }
 
-class XimalayaEntry extends StatelessWidget {
+class XimalayaEntry extends ConsumerWidget {
   const XimalayaEntry({super.key});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final cs = context.colorScheme;
     return PressSurface(
       key: const ValueKey('ximalaya-web'),
@@ -189,7 +195,7 @@ class XimalayaEntry extends StatelessWidget {
               ),
             ),
             Text(
-              '网页版',
+              ref.watch(spokenSessionProvider).title,
               style: AppTextStyle.footnote
                   .of(context)
                   .copyWith(color: cs.onSurfaceVariant),

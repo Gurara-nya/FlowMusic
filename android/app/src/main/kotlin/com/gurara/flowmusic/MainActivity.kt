@@ -2,6 +2,7 @@ package com.gurara.flowmusic
 
 import com.ryanheise.audioservice.AudioServiceActivity
 import android.os.Build
+import android.webkit.CookieManager
 import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -10,9 +11,32 @@ import kotlin.concurrent.thread
 class MainActivity : AudioServiceActivity() {
     private var cadence: PlaybackDisplay? = null
     private var updates: MethodChannel? = null
+    private var siteStorage: MethodChannel? = null
+    private var siteOpened = false
+
+    private fun flushSiteStorage() {
+        if (!siteOpened) return
+        thread(name = "Persist web session") {
+            runCatching { CookieManager.getInstance().flush() }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        siteStorage = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.gurara.flowmusic/web-storage"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "flush") {
+                    siteOpened = true
+                    flushSiteStorage()
+                    result.success(null)
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
         val installer = UpdateInstaller(this)
         updates = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.gurara.flowmusic/updates")
         updates?.setMethodCallHandler { call, result ->
@@ -43,6 +67,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        siteStorage?.setMethodCallHandler(null)
+        siteStorage = null
         updates?.setMethodCallHandler(null)
         updates = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -60,6 +86,7 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onPause() {
+        flushSiteStorage()
         cadence?.pause()
         super.onPause()
     }

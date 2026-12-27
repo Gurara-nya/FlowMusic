@@ -27,7 +27,12 @@ class SystemArtwork {
   final _writing = <String, Future<Uri?>>{};
 
   Future<Uri?> resolve(Track track) async {
-    final url = track.resizedCover(512);
+    return resolveImage(track.resizedCover(512));
+  }
+
+  static Future<Uri?> forSpokenCover(String? url) => _shared.resolveImage(url);
+
+  Future<Uri?> resolveImage(String? url) async {
     if (url == null || url.isEmpty) return null;
     final pending = _writing[url];
     if (pending != null) return pending;

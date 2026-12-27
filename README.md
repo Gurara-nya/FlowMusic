@@ -1,8 +1,8 @@
 # 流光音乐 · FlowMusic
 
-流光音乐是一个基于 Flutter 与 [prism_ui](https://github.com/chen08209/prism_ui) 的非官方客户端。顶部切换「网易云」与「喜马拉雅」，首页、探索和音乐库各自保留浏览位置。网易云使用原生播放页和逐字歌词，喜马拉雅使用内置的官方网页播放器。
+流光音乐是一个基于 Flutter 与 [prism_ui](https://github.com/chen08209/prism_ui) 的非官方客户端。顶部切换「网易云」与「喜马拉雅」，首页、探索和音乐库各自保留浏览位置。网易云使用原生播放页和逐字歌词，喜马拉雅提供流光原生的搜索结果、订阅、分集、全屏播放器和系统媒体控制，由内置官网处理账号与音频播放。
 
-[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.1/FlowMusic-1.7.1-13-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.1/FlowMusic-1.7.1-13-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.7.1/SHA256.txt)
+[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.8.0/FlowMusic-1.8.0-14-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.8.0/FlowMusic-1.8.0-14-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.8.0/SHA256.txt)
 
 <p align="center"><img src="design/flow-v7/home.png" width="30%" alt="推荐与播放条"> <img src="design/flow-v7/lyrics.png" width="30%" alt="逐字歌词"> <img src="design/flow-v7/spoken.png" width="30%" alt="喜马拉雅入口"></p>
 
@@ -13,11 +13,11 @@
 - Android 7.0 及以上安装 APK。部分 Android 7 设备的系统证书库缺少 GitHub 所需的信任根。如果旧版检查更新失败，请从发布页下载一次 **1.7.1** 或更高版本的 APK 覆盖安装。本次沿用早期版本的本地调试签名以支持原机覆盖安装。APK 使用 Release 模式构建。自行编译的签名可能不同。
 - Windows x64 解压到可写目录，启动 `flowmusic.exe`，保留同目录的 DLL 与 data 文件夹。喜马拉雅需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。
 - 点右上角放大镜搜索，点旁边的刷新按钮重载当前页。歌单和专辑封面上的星标会将其收藏到本机。长按歌曲或单击鼠标右键可选下一首播放、入队、喜欢和复制歌名。
-- 喜马拉雅登录请选「喜马拉雅 → 扫码登录」。在 `passport.ximalaya.com` 用喜马拉雅 App 扫码并在手机确认。二维码过期可点右上角刷新。收起可保留网页，关闭会结束网页播放。打开公开专辑或单集后，点地址旁的爱心即可在本机收藏。会员权益、订阅和播放器能力由官网决定。
+- 喜马拉雅登录请选「喜马拉雅 → 扫码登录」。在 `passport.ximalaya.com` 用喜马拉雅 App 扫码并在手机确认。二维码过期可点右上角刷新。收起可保留网页，关闭会结束网页播放。打开专辑或单集，点爱心即可在本机收藏。已登录的设备可直接打开「我的订阅」。播放条支持展开、下拉收起、上一集、下一集和前后 15 秒。会员权限、试听时限与网页提供的分集范围以喜马拉雅为准。
 - 在「设置 → 软件更新」手动检查 GitHub 正式版。可关闭启动检查，或忽略指定版本。自动检查只做提醒。下载完成后会校验文件大小和 SHA-256，安装由你确认。
 - 项目包含 macOS 源码。本次提供 Android 和 Windows 包。
 
-[1.7 双来源、导航与软件更新](design/flow-v7/README.md) · [1.7 平板布局](design/flow-v7/tablet.png)
+[1.8 喜马拉雅原生浏览和播放控制](design/flow-v8/README.md) · [1.7 双来源、导航与软件更新](design/flow-v7/README.md) · [1.7 平板布局](design/flow-v7/tablet.png)
 
 [1.6 首次打开、高刷新率和圆角](design/flow-v6/README.md) · [1.5 播放手势、平板与系统媒体控件](design/flow-v5/README.md) · [1.4 浮动播放条、导航手势和测试说明](design/flow-v4/README.md)
 
@@ -78,6 +78,9 @@ flutter test test/liquid_controls_test.dart test/progress_paint_test.dart test/p
 # 首屏占位、封面共用、刷新率与播放条的圆角轨迹
 flutter test test/first_view_test.dart test/first_load_work_test.dart test/startup_test.dart test/cover_source_test.dart
 flutter test test/cadence_and_geometry_test.dart test/dock_contour_test.dart test/lyric_ink_test.dart test/lyric_depth_test.dart
+
+# 喜马拉雅的原生显示、媒体按键、会话与手势
+flutter test test/spoken_catalog_test.dart test/catalog_layout_test.dart test/spoken_player_test.dart test/system_playback_test.dart
 
 # 双来源、网页边界、更新与播放队列
 flutter test test/spoken_navigation_test.dart test/spoken_library_test.dart test/ximalaya_web_test.dart

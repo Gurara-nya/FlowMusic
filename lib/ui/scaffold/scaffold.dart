@@ -212,6 +212,16 @@ class ScaffoldState extends State<Scaffold> with TickerProviderStateMixin {
     }
   }
 
+  /// Focus the same search control when an expanded player collapses.
+  void openSearch() {
+    if (widget.searchState == null) return;
+    if (_isSearch) {
+      _searchFocusNode.requestFocus();
+    } else {
+      _handleToSearch();
+    }
+  }
+
   void _handleToSearch() {
     // Re-opening a closing search uses the measured resting anchor. A
     // moving droplet is neither the field nor the final toolbar button.

@@ -2,6 +2,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/spoken/ximalaya_site.dart';
+import '../../core/spoken/transport.dart';
+import '../../core/spoken/site_reader.dart';
+import 'catalog_panel.dart';
 import '../../ui/ui.dart';
 
 /// Resume the same official player without inventing a native audio status.
@@ -10,6 +13,19 @@ class SpokenDock extends ConsumerWidget {
   final double height, share;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final player = ref.watch(spokenTransportProvider);
+    return ListenableBuilder(
+      listenable: player,
+      builder: (context, _) => _contents(context, ref, player),
+    );
+  }
+
+  Widget _contents(
+    BuildContext context,
+    WidgetRef ref,
+    SpokenTransport player,
+  ) {
+    final media = player.media;
     final session = ref.read(spokenWindowProvider.notifier);
     final cs = context.colorScheme;
     final tone = SurfaceLevel.card.colorOf(cs);
@@ -31,24 +47,29 @@ class SpokenDock extends ConsumerWidget {
                 children: [
                   AspectRatio(
                     aspectRatio: 1,
-                    child: DecoratedBox(
-                      decoration: ShapeDecoration(
-                        color: Color.alphaBlend(
-                          cs.primary.withValues(alpha: .16),
-                          tone,
-                        ),
-                        shape: AppShape.all(
-                          FlowRadius.player - FlowGeometry.dockInset,
-                        ),
-                      ),
-                      child: Center(
-                        child: GlyphIcon(
-                          MusicGlyphs.volume,
-                          size: 24,
-                          color: cs.primary,
-                        ),
-                      ),
-                    ),
+                    child: media?.cover != null
+                        ? SpokenArtwork(
+                            media!.cover,
+                            radius: FlowRadius.player - FlowGeometry.dockInset,
+                          )
+                        : DecoratedBox(
+                            decoration: ShapeDecoration(
+                              color: Color.alphaBlend(
+                                cs.primary.withValues(alpha: .16),
+                                tone,
+                              ),
+                              shape: AppShape.all(
+                                FlowRadius.player - FlowGeometry.dockInset,
+                              ),
+                            ),
+                            child: Center(
+                              child: GlyphIcon(
+                                MusicGlyphs.volume,
+                                size: 24,
+                                color: cs.primary,
+                              ),
+                            ),
+                          ),
                   ),
                   Expanded(
                     child: Column(
@@ -57,7 +78,7 @@ class SpokenDock extends ConsumerWidget {
                       spacing: 3,
                       children: [
                         Text(
-                          '喜马拉雅',
+                          media?.title ?? '喜马拉雅',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTextStyle.subheadline.of(
@@ -66,7 +87,9 @@ class SpokenDock extends ConsumerWidget {
                           ),
                         ),
                         Text(
-                          '返回官方播放器',
+                          media == null
+                              ? '返回官方播放器'
+                              : '${spokenTime(media.position)} / ${spokenTime(media.duration)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTextStyle.footnote
@@ -76,11 +99,28 @@ class SpokenDock extends ConsumerWidget {
                       ],
                     ),
                   ),
-                  const GlyphIcon(AppGlyphs.chevronUp, size: 16),
+                  if (media == null)
+                    const GlyphIcon(AppGlyphs.chevronUp, size: 16),
                 ],
               ),
             ),
           ),
+          if (media != null) ...[
+            IconButton(
+              icon: GlyphIcon(
+                media.playing ? MusicGlyphs.pause : MusicGlyphs.play,
+                size: 20,
+              ),
+              tooltip: media.playing ? '暂停' : '继续播放',
+              onPressed: player.toggle,
+            ),
+            if (media.hasNext && MediaQuery.sizeOf(context).width > 411)
+              IconButton(
+                icon: const GlyphIcon(MusicGlyphs.skipNext, size: 19),
+                tooltip: '下一集',
+                onPressed: () => player.invoke(SiteAction.next),
+              ),
+          ],
           IconButton(
             tooltip: '关闭网页并停止收听',
             key: const ValueKey('xm-stop'),

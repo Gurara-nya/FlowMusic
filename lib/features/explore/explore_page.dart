@@ -8,6 +8,8 @@ import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
+import '../../core/spoken/source.dart';
+import '../../core/spoken/ximalaya_site.dart';
 import '../../ui/ui.dart';
 import '../../widgets/track_menu.dart';
 import '../../widgets/playlist_zoom_card.dart';
@@ -87,6 +89,17 @@ class _MusicPageState extends ConsumerState<MusicPage> {
   _SearchKind _searchKind = _SearchKind.songs;
   Timer? _debounce;
 
+  bool get _searchSpoken =>
+      !widget.hasSources &&
+      !widget.startInSearch &&
+      ref.read(flowSourceProvider) == FlowSource.spoken;
+
+  void _sendToSpoken() {
+    if (_activeQuery.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    ref.read(spokenWindowProvider.notifier).open(XmSite.search(_activeQuery));
+  }
+
   void _onSearchQueryChanged(String raw, {bool immediately = false}) {
     _debounce?.cancel();
     final token = ++_queryToken;
@@ -95,7 +108,7 @@ class _MusicPageState extends ConsumerState<MusicPage> {
     setState(() {
       _activeQuery = q;
       _searchError = null;
-      _isSearching = q.isNotEmpty;
+      _isSearching = q.isNotEmpty && !_searchSpoken;
       if (starting) {
         _searchKind = _SearchKind.songs;
         _displayedQuery = null;
@@ -103,6 +116,10 @@ class _MusicPageState extends ConsumerState<MusicPage> {
       }
     });
     if (q.isEmpty) return;
+    if (_searchSpoken) {
+      if (immediately) _sendToSpoken();
+      return;
+    }
     if (immediately) {
       unawaited(_resolveSearch(q, token));
     } else {
@@ -169,6 +186,10 @@ class _MusicPageState extends ConsumerState<MusicPage> {
 
   @override
   Widget build(BuildContext context) {
+    final spoken =
+        !widget.hasSources &&
+        !widget.startInSearch &&
+        ref.watch(flowSourceProvider) == FlowSource.spoken;
     final refresh = IconButtonData(
       glyph: AppGlyphs.refresh,
       tooltip: '刷新',
@@ -212,6 +233,23 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                           hPad: hPad,
                           hotKeywords: hot!,
                         ))
+                  : spoken
+                  ? SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        hPad,
+                        top + 14,
+                        hPad,
+                        bottom,
+                      ),
+                      child: Align(
+                        alignment: AlignmentDirectional.topStart,
+                        child: TonalButton(
+                          key: const ValueKey('send-spoken-search'),
+                          label: '在喜马拉雅搜索',
+                          onPressed: _sendToSpoken,
+                        ),
+                      ),
+                    )
                   : _buildSearchResults(
                       innerContext,
                       topPad: top,

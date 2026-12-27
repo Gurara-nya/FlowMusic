@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/messages.dart';
 import '../../app/shell.dart';
+import '../../core/spoken/session.dart';
 import '../../core/spoken/spoken_shelf.dart';
 import '../../core/spoken/ximalaya_site.dart';
 import '../../ui/ui.dart';
@@ -60,6 +61,7 @@ class _SpokenBrowseState extends ConsumerState<SpokenBrowse> {
 
   @override
   Widget build(BuildContext context) {
+    final session = ref.watch(spokenSessionProvider);
     final tab = widget.tab;
     final library = tab == FlowTab.library;
     final muted = context.colorScheme.onSurfaceVariant;
@@ -131,10 +133,16 @@ class _SpokenBrowseState extends ConsumerState<SpokenBrowse> {
                               onTap: () => _go(XmSite.subscriptions),
                             ),
                             second: _Entry(
-                              glyph: MusicGlyphs.qrCode,
-                              title: '扫码登录',
-                              subtitle: '在官网验证',
-                              onTap: () => _go(XmSite.login),
+                              glyph: session == SpokenSession.current
+                                  ? MusicGlyphs.user
+                                  : MusicGlyphs.qrCode,
+                              title: session.title,
+                              subtitle: session.subtitle,
+                              onTap: () => _go(
+                                ref
+                                    .read(spokenSessionProvider.notifier)
+                                    .destination,
+                              ),
                             ),
                           ),
                         if (!library) ...[

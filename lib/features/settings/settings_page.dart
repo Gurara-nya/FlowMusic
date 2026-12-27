@@ -6,6 +6,7 @@ import '../../app/messages.dart';
 import '../../core/models/music_models.dart';
 import '../../core/settings/app_settings.dart';
 import '../../core/update/update_controller.dart';
+import '../../core/spoken/session.dart';
 import '../../ui/ui.dart';
 import '../explore/explore_page.dart';
 import '../library/login_sheet.dart';
@@ -175,8 +176,10 @@ class SettingsPage extends ConsumerWidget {
               ),
               ListItem(
                 leading: const GlyphIcon(MusicGlyphs.volume),
-                title: const Text('喜马拉雅 · 网页版'),
-                subtitle: const Text('官网登录、我的订阅和有声内容搜索'),
+                title: const Text('喜马拉雅'),
+                subtitle: Text(
+                  '${ref.watch(spokenSessionProvider).title} · 订阅与收听',
+                ),
                 onTap: () => XimalayaWeb.show(context),
               ),
               ListItem<AudioQualityLevel>.options(

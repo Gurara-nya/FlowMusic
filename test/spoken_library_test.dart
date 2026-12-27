@@ -201,4 +201,43 @@ void main() {
     await app.run(1100);
     await app.close();
   });
+
+  testWidgets(
+    'settings sends spoken queries only to the selected source on submit',
+    (t) async {
+      final catalog = _Catalog();
+      final app = await FlowTestApp.open(
+        t,
+        size: FlowTestApp.phone,
+        platform: TargetPlatform.android,
+        client: catalog,
+      );
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await app.state
+          .read(flowSourceProvider.notifier)
+          .select(FlowSource.spoken);
+      await app.go(FlowTab.settings);
+      await t.tap(
+        find
+            .byWidgetPredicate(
+              (w) => w is GlyphIcon && w.glyph == Glyphs.search,
+            )
+            .hitTestable()
+            .first,
+      );
+      await app.run(710);
+      await t.enterText(find.byType(EditableText), '听书测试');
+      await app.run(610);
+      expect(catalog.requests, 0);
+      expect(app.state.read(spokenWindowProvider).created, false);
+      await t.tap(find.byKey(const ValueKey('send-spoken-search')));
+      await app.run(650);
+      expect(
+        app.state.read(spokenWindowProvider).request,
+        XmSite.search('听书测试'),
+      );
+      expect(catalog.requests, 0);
+      await app.close();
+    },
+  );
 }

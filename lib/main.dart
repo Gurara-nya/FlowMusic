@@ -21,9 +21,16 @@ Future<void> main(List<String> args) async {
     overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
   );
   // A fixed local shortcut. Never accept a login URL or session on the CLI.
-  if (args.contains('--ximalaya-login')) {
+  if (args.contains('--ximalaya-login') ||
+      args.contains('--ximalaya-subscriptions')) {
     unawaited(root.read(flowSourceProvider.notifier).select(FlowSource.spoken));
-    root.read(spokenWindowProvider.notifier).open(XmSite.login);
+    root
+        .read(spokenWindowProvider.notifier)
+        .open(
+          args.contains('--ximalaya-login')
+              ? XmSite.login
+              : XmSite.subscriptions,
+        );
   }
   startFlowMusic(root);
   unawaited(_checkAfterLaunch(root));
