@@ -1,7 +1,7 @@
 name: flowmusic
 description: "流光音乐 FlowMusic — 跨平台光学液态玻璃与流光逐字歌词音乐客户端"
 publish_to: 'none'
-version: 1.8.0+14
+version: 1.9.0+15
 
 environment:
   sdk: ^3.14.0
@@ -34,8 +34,6 @@ dependencies:
   pub_semver: ^2.2.1
   qr: ^4.0.1
   url_launcher: ^6.3.3
-  # AGP 9 support and an explicit switch to disable the JavaScript bridge.
-  flutter_inappwebview: 6.2.0-beta.3
   collection: ^1.19.1
 
 dev_dependencies:

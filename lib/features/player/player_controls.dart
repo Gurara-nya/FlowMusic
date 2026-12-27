@@ -130,23 +130,27 @@ class _DockExtras extends StatelessWidget {
   );
 }
 
-class _PlayerTools extends StatefulWidget {
+class _PlayerTools extends ConsumerStatefulWidget {
   const _PlayerTools({required this.controller});
   final PlayerController controller;
   @override
-  State<_PlayerTools> createState() => _PlayerToolsState();
+  ConsumerState<_PlayerTools> createState() => _PlayerToolsState();
 }
 
-class _PlayerToolsState extends State<_PlayerTools> {
+class _PlayerToolsState extends ConsumerState<_PlayerTools> {
   bool _busy = false;
   Future<void> _reload() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
+      final spoken = ref.read(playerControllerProvider).isSpokenTrack;
       final updated = await widget.controller.refreshMetadata();
       if (mounted) {
-        BannerHost.maybeOf(context)
-            ?.show(updated ? '已刷新歌词和热评' : '部分内容未能更新，已保留可用内容');
+        BannerHost.maybeOf(context)?.show(
+          updated
+              ? (spoken ? '已刷新简介和热评' : '已刷新歌词和热评')
+              : '部分内容未能更新，已保留可用内容',
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -166,10 +170,17 @@ class _PlayerToolsState extends State<_PlayerTools> {
                 glyph: Glyphs.search,
                 tooltip: '搜索',
                 onPressed: () {
+                  final activePlatform =
+                      ref.read(playerControllerProvider).currentTrack?.platform ??
+                      MusicPlatformId.netease;
                   showSheet<void>(
                     context: context,
-                    builder: (_) =>
-                        const MusicPage.explore(startInSearch: true),
+                    builder: (_) => ProviderScope(
+                      overrides: [
+                        browsePlatformProvider.overrideWithValue(activePlatform),
+                      ],
+                      child: const MusicPage.explore(startInSearch: true),
+                    ),
                   );
                 },
               ),
@@ -754,7 +765,63 @@ class _TransportGlowIcon extends StatelessWidget {
   }
 }
 
-/// Thin optical LiquidGlass PopupMenu for switching AudioQualityLevel.
+class _SpokenSeekButton extends StatelessWidget {
+  const _SpokenSeekButton({
+    super.key,
+    required this.label,
+    required this.tooltip,
+    required this.onPressed,
+    this.ink = const Color(0xffffffff),
+  });
+
+  final String label;
+  final String tooltip;
+  final VoidCallback onPressed;
+  final Color ink;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: ElasticPress(
+          maxGrowth: 8,
+          child: ElasticHover(
+            child: PressSurface(
+              fill: const Color(0x00000000),
+              shape: AppShape.circle,
+              inkColor: ink.withValues(alpha: .22),
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                onPressed();
+              },
+              child: SizedBox.square(
+                dimension: 42,
+                child: Center(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: ink.withValues(alpha: .88),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -.3,
+                      fontFeatures: const [ui.FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Thin optical LiquidGlass PopupMenu for switching AudioQualityLevel (and
+/// spoken playback speed when playing Ximalaya content).
 class _OpticalQualityMenuButton extends ConsumerWidget {
   const _OpticalQualityMenuButton({
     required this.compact,
@@ -766,26 +833,66 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
   final PlaybackState playback;
   final PlayerController controller;
 
+  static const _spokenQualities = [
+    (AudioQualityLevel.exhigh, '高清', '128k'),
+    (AudioQualityLevel.higher, '较高', '64k'),
+    (AudioQualityLevel.standard, '标准', '32k'),
+  ];
+
+  static String _formatRate(double rate) {
+    final fixed = rate.toStringAsFixed(2);
+    if (fixed.endsWith('00')) return '${rate.toStringAsFixed(1)}x';
+    if (fixed.endsWith('0')) return '${rate.toStringAsFixed(1)}x';
+    return '${fixed}x';
+  }
+
+  static AudioQualityLevel _normalizedSpokenQuality(AudioQualityLevel q) =>
+      switch (q) {
+        AudioQualityLevel.standard => AudioQualityLevel.standard,
+        AudioQualityLevel.higher => AudioQualityLevel.higher,
+        _ => AudioQualityLevel.exhigh,
+      };
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final currentQuality =
+    final spoken = playback.isSpokenTrack;
+    final rawQuality =
         playback.streamInfo?.quality ??
         ref.watch<AudioQualityLevel>(
           appSettingsProvider.select((s) => s.preferredQuality),
         );
-    final fullLabel =
-        playback.streamInfo?.badgeText ??
-        (currentQuality == AudioQualityLevel.hires
-            ? 'Hi-Res'
-            : '${currentQuality.label} ${currentQuality.badge}');
+    final currentQuality = spoken
+        ? _normalizedSpokenQuality(rawQuality)
+        : rawQuality;
 
-    final badge = compact && currentQuality != AudioQualityLevel.hires
-        ? currentQuality.badge
-        : fullLabel;
+    final String fullLabel;
+    final String badge;
+    if (spoken) {
+      final rateLabel = _formatRate(playback.playbackRate);
+      final qText =
+          playback.streamInfo?.badgeText ??
+          switch (currentQuality) {
+            AudioQualityLevel.standard => '标准 32k',
+            AudioQualityLevel.higher => '较高 64k',
+            _ => '高清 128k',
+          };
+      fullLabel = '$qText · $rateLabel';
+      badge = compact ? rateLabel : fullLabel;
+    } else {
+      fullLabel =
+          playback.streamInfo?.badgeText ??
+          (currentQuality == AudioQualityLevel.hires
+              ? 'Hi-Res'
+              : '${currentQuality.label} ${currentQuality.badge}');
+      badge = compact && currentQuality != AudioQualityLevel.hires
+          ? currentQuality.badge
+          : fullLabel;
+    }
+
     return PopupAnchor(
       durationScale: Springs.menuDurationScale,
       targetBuilder: (open) => Semantics(
-        label: '播放音质 $fullLabel',
+        label: spoken ? '音质与倍速 $fullLabel' : '播放音质 $fullLabel',
         button: true,
         onTap: open,
         excludeSemantics: true,
@@ -813,14 +920,29 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
         ),
       ),
       popupBuilder: (_) => PopupMenu(
-        items: [
-          for (final q in AudioQualityLevel.values.reversed)
-            PopupMenuItem(
-              label: '${q.label} · ${q.badge}',
-              checked: q == currentQuality,
-              onPressed: () => controller.switchQuality(q),
-            ),
-        ],
+        items: spoken
+            ? [
+                for (final (q, label, br) in _spokenQualities)
+                  PopupMenuItem(
+                    label: '音质 · $label ($br)',
+                    checked: q == currentQuality,
+                    onPressed: () => controller.switchQuality(q),
+                  ),
+                for (final r in spokenPlaybackRates)
+                  PopupMenuItem(
+                    label: '倍速 · ${_formatRate(r)}',
+                    checked: (r - playback.playbackRate).abs() < 0.01,
+                    onPressed: () => controller.setPlaybackRate(r),
+                  ),
+              ]
+            : [
+                for (final q in AudioQualityLevel.values.reversed)
+                  PopupMenuItem(
+                    label: '${q.label} · ${q.badge}',
+                    checked: q == currentQuality,
+                    onPressed: () => controller.switchQuality(q),
+                  ),
+              ],
       ),
     );
   }

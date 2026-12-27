@@ -7,23 +7,29 @@ import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 
 import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
+import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
-import '../../core/spoken/source.dart';
-import '../../core/spoken/ximalaya_site.dart';
 import '../../ui/ui.dart';
-import '../../widgets/track_menu.dart';
 import '../../widgets/playlist_zoom_card.dart';
+import '../../widgets/source_title.dart';
+import '../../widgets/track_menu.dart';
 import '../detail/collection_detail_page.dart';
-import '../spoken/source_title.dart';
 
-final hotKeywordsProvider = FutureProvider<List<String>>((ref) async {
-  return ref.watch(neteaseClientProvider).fetchHotSearchKeywords();
-});
+final hotKeywordsProvider =
+    FutureProvider.family<List<String>, MusicPlatformId>((ref, platform) async {
+      return ref
+          .watch(musicProviderByIdProvider(platform))
+          .fetchHotSearchKeywords();
+    });
 
 final exploreCategoryPlaylistsProvider =
-    FutureProvider.family<List<PlaylistSummary>, String>((ref, category) async {
+    FutureProvider.family<List<PlaylistSummary>, (MusicPlatformId, String)>((
+      ref,
+      arg,
+    ) async {
+      final (platform, category) = arg;
       return ref
-          .watch(neteaseClientProvider)
+          .watch(musicProviderByIdProvider(platform))
           .fetchCategoryPlaylists(category: category, limit: 24);
     });
 
@@ -67,7 +73,7 @@ class MusicPage extends ConsumerStatefulWidget {
 }
 
 class _MusicPageState extends ConsumerState<MusicPage> {
-  static const List<String> _categories = [
+  static const List<String> _neteaseCategories = [
     '全部',
     '华语',
     '流行',
@@ -89,50 +95,49 @@ class _MusicPageState extends ConsumerState<MusicPage> {
   _SearchKind _searchKind = _SearchKind.songs;
   Timer? _debounce;
 
-  bool get _searchSpoken =>
-      !widget.hasSources &&
-      !widget.startInSearch &&
-      ref.read(flowSourceProvider) == FlowSource.spoken;
-
-  void _sendToSpoken() {
-    if (_activeQuery.isEmpty) return;
-    FocusScope.of(context).unfocus();
-    ref.read(spokenWindowProvider.notifier).open(XmSite.search(_activeQuery));
-  }
+  List<String> _categoriesFor(MusicPlatformId platform) =>
+      platform == MusicPlatformId.ximalaya
+      ? XimalayaClient.exploreCategories
+      : _neteaseCategories;
 
   void _onSearchQueryChanged(String raw, {bool immediately = false}) {
     _debounce?.cancel();
     final token = ++_queryToken;
     final q = raw.trim();
     final starting = _activeQuery.isEmpty && q.isNotEmpty;
+    final platform = ref.read(browsePlatformProvider);
     setState(() {
       _activeQuery = q;
       _searchError = null;
-      _isSearching = q.isNotEmpty && !_searchSpoken;
+      _isSearching = q.isNotEmpty;
       if (starting) {
-        _searchKind = _SearchKind.songs;
+        _searchKind = platform == MusicPlatformId.ximalaya
+            ? _SearchKind.playlists
+            : _SearchKind.songs;
         _displayedQuery = null;
         _searchResult = const SearchResultBundle();
       }
     });
     if (q.isEmpty) return;
-    if (_searchSpoken) {
-      if (immediately) _sendToSpoken();
-      return;
-    }
     if (immediately) {
-      unawaited(_resolveSearch(q, token));
+      unawaited(_resolveSearch(q, token, platform));
     } else {
       _debounce = Timer(
         const Duration(milliseconds: 280),
-        () => _resolveSearch(q, token),
+        () => _resolveSearch(q, token, platform),
       );
     }
   }
 
-  Future<void> _resolveSearch(String q, int token) async {
+  Future<void> _resolveSearch(
+    String q,
+    int token,
+    MusicPlatformId platform,
+  ) async {
     try {
-      final result = await ref.read(neteaseClientProvider).search(q, limit: 36);
+      final result = await ref
+          .read(musicProviderByIdProvider(platform))
+          .search(q, limit: 36);
       if (!mounted || token != _queryToken) return;
       setState(() {
         _displayedQuery = q;
@@ -162,22 +167,28 @@ class _MusicPageState extends ConsumerState<MusicPage> {
       _onSearchQueryChanged(_activeQuery, immediately: true);
       return;
     }
+    final platform = ref.read(browsePlatformProvider);
+    final categories = _categoriesFor(platform);
+    final category = categories.contains(_selectedCategory)
+        ? _selectedCategory
+        : categories.first;
     setState(() => _refreshing = true);
     try {
       if (widget.onRefresh case final refresh?) {
         await refresh();
       } else {
         await Future.wait<Object>([
-          ref.refresh(hotKeywordsProvider.future),
+          ref.refresh(hotKeywordsProvider(platform).future),
           ref.refresh(
-            exploreCategoryPlaylistsProvider(_selectedCategory).future,
+            exploreCategoryPlaylistsProvider((platform, category)).future,
           ),
         ]);
       }
     } catch (_) {
       if (mounted) {
-        BannerHost.maybeOf(context)
-            ?.show('刷新失败，请稍后重试', level: BannerLevel.warning);
+        BannerHost.maybeOf(
+          context,
+        )?.show('刷新失败，请稍后重试', level: BannerLevel.warning);
       }
     } finally {
       if (mounted) setState(() => _refreshing = false);
@@ -186,17 +197,16 @@ class _MusicPageState extends ConsumerState<MusicPage> {
 
   @override
   Widget build(BuildContext context) {
-    final spoken =
-        !widget.hasSources &&
-        !widget.startInSearch &&
-        ref.watch(flowSourceProvider) == FlowSource.spoken;
+    final platform = ref.watch(browsePlatformProvider);
     final refresh = IconButtonData(
       glyph: AppGlyphs.refresh,
       tooltip: '刷新',
       onPressed: _refresh,
     );
     final hPad = context.listInsets.margin;
-    final hot = widget.body == null ? ref.watch(hotKeywordsProvider) : null;
+    final hot = widget.body == null
+        ? ref.watch(hotKeywordsProvider(platform))
+        : null;
     return Scaffold(
       title: _activeQuery.isEmpty ? widget.title : '“$_activeQuery”',
       titleWidget: widget.hasSources ? SourceTitle(widget.title) : null,
@@ -228,30 +238,15 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                   ? (widget.body ??
                         _buildDiscoveryBrowse(
                           innerContext,
+                          platform: platform,
                           topPad: top,
                           bottomPad: bottom,
                           hPad: hPad,
                           hotKeywords: hot!,
                         ))
-                  : spoken
-                  ? SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(
-                        hPad,
-                        top + 14,
-                        hPad,
-                        bottom,
-                      ),
-                      child: Align(
-                        alignment: AlignmentDirectional.topStart,
-                        child: TonalButton(
-                          key: const ValueKey('send-spoken-search'),
-                          label: '在喜马拉雅搜索',
-                          onPressed: _sendToSpoken,
-                        ),
-                      ),
-                    )
                   : _buildSearchResults(
                       innerContext,
+                      platform: platform,
                       topPad: top,
                       bottomPad: bottom,
                       hPad: hPad,
@@ -265,15 +260,21 @@ class _MusicPageState extends ConsumerState<MusicPage> {
 
   Widget _buildDiscoveryBrowse(
     BuildContext context, {
+    required MusicPlatformId platform,
     required double topPad,
     required double bottomPad,
     required double hPad,
     required AsyncValue<List<String>> hotKeywords,
   }) {
+    final categories = _categoriesFor(platform);
+    final activeCategory = categories.contains(_selectedCategory)
+        ? _selectedCategory
+        : categories.first;
     final categoryPlaylists = ref.watch(
-      exploreCategoryPlaylistsProvider(_selectedCategory),
+      exploreCategoryPlaylistsProvider((platform, activeCategory)),
     );
     final colorScheme = context.colorScheme;
+    final isSpoken = platform == MusicPlatformId.ximalaya;
 
     return CustomScrollView(
       key: const ValueKey('explore_browse'),
@@ -343,11 +344,11 @@ class _MusicPageState extends ConsumerState<MusicPage> {
               padding: EdgeInsets.symmetric(horizontal: hPad),
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
-              itemCount: _categories.length,
+              itemCount: categories.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
-                final cat = _categories[index];
-                final selected = cat == _selectedCategory;
+                final cat = categories[index];
+                final selected = cat == activeCategory;
                 return LiftedPress(
                   child: PressSurface(
                     fill: selected
@@ -380,7 +381,7 @@ class _MusicPageState extends ConsumerState<MusicPage> {
           ),
         ),
 
-        // Category Playlists Responsive Grid (each card uses OpenContainer.zoom!)
+        // Category Playlists / Albums Responsive Grid (each card uses OpenContainer.zoom!)
         SliverPadding(
           padding: EdgeInsets.fromLTRB(hPad, 18, hPad, bottomPad),
           sliver: SliverToBoxAdapter(
@@ -391,9 +392,11 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                   padding: EdgeInsets.only(top: 42),
                   child: Center(child: ActivityIndicator.page()),
                 ),
-                error: (e, _) => Center(child: Text('加载分类歌单失败：$e')),
+                error: (e, _) => Center(
+                  child: Text('加载分类${isSpoken ? "专辑" : "歌单"}失败：$e'),
+                ),
                 data: (playlists) => PlaylistGrid(
-                  key: ValueKey(_selectedCategory),
+                  key: ValueKey((platform, activeCategory)),
                   items: playlists,
                 ),
               ),
@@ -406,12 +409,11 @@ class _MusicPageState extends ConsumerState<MusicPage> {
 
   Widget _buildSearchResults(
     BuildContext context, {
+    required MusicPlatformId platform,
     required double topPad,
     required double bottomPad,
     required double hPad,
   }) {
-    // A departing sliver keeps the same immutable snapshot while the next
-    // query arrives. Its builders cannot index into the replacement list.
     final result = _searchResult;
     final playback = ref.watch(libraryPresentationProvider);
     final cramped =
@@ -419,6 +421,154 @@ class _MusicPageState extends ConsumerState<MusicPage> {
         MediaQuery.textScalerOf(context).scale(16) > 18;
     final controller = ref.read(playerControllerProvider.notifier);
     final colorScheme = context.colorScheme;
+    final isSpoken = platform == MusicPlatformId.ximalaya;
+
+    final effectiveKind = isSpoken && _searchKind == _SearchKind.albums
+        ? _SearchKind.playlists
+        : _searchKind;
+
+    final segments = isSpoken
+        ? <(_SearchKind, String)>[
+            (
+              _SearchKind.playlists,
+              cramped ? '专辑' : '专辑 (${result.playlists.length})',
+            ),
+            (
+              _SearchKind.songs,
+              cramped ? '声音' : '声音 (${result.tracks.length})',
+            ),
+          ]
+        : <(_SearchKind, String)>[
+            (
+              _SearchKind.songs,
+              cramped ? '单曲' : '单曲 (${result.tracks.length})',
+            ),
+            (
+              _SearchKind.playlists,
+              cramped ? '歌单' : '歌单 (${result.playlists.length})',
+            ),
+            (
+              _SearchKind.albums,
+              cramped ? '专辑' : '专辑 (${result.albums.length})',
+            ),
+          ];
+
+    final stageIndex = isSpoken
+        ? (effectiveKind == _SearchKind.songs ? 1 : 0)
+        : effectiveKind.index;
+
+    Widget buildTrackList() => CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(hPad, 4, hPad, bottomPad),
+          sliver: SuperSliverList(
+            extentEstimation: (index, _) => 60.0,
+            delegate: SliverChildBuilderDelegate((context, index) {
+              final t = result.tracks[index];
+              final isCurrent = playback.currentTrack == t;
+              return TrackMenu(
+                track: t,
+                child: PressSurface(
+                  fill: isCurrent
+                      ? colorScheme.primary.withValues(alpha: 0.10)
+                      : Colors.transparent,
+                  shape: AppShape.all(FlowRadius.row),
+                  onPressed: () => controller.selectTrack(result.tracks, index),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: FlowGeometry.rowInset,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        TrackArtwork(
+                          track: t,
+                          current: isCurrent,
+                          side: FlowGeometry.thumb,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                t.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyle.subheadline
+                                    .of(context, emphasized: true)
+                                    .copyWith(
+                                      color: isCurrent
+                                          ? colorScheme.primary
+                                          : null,
+                                    ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${t.artistNames} · ${t.album.name}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyle.caption1
+                                    .of(context)
+                                    .copyWith(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (t.accessBadge case final badge?)
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: ShapeDecoration(
+                              shape: RoundedSuperellipseBorder(
+                                borderRadius: AppRadius.all(4),
+                                side: BorderSide(
+                                  color: colorScheme.primary.withValues(
+                                    alpha: 0.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            child: Text(
+                              badge,
+                              style: AppTextStyle.caption2
+                                  .of(context, emphasized: true)
+                                  .copyWith(color: colorScheme.primary),
+                            ),
+                          ),
+                        Text(
+                          t.formattedDuration,
+                          style: AppTextStyle.caption1
+                              .of(context)
+                              .copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                fontFeatures: const [
+                                  ui.FontFeature.tabularFigures(),
+                                ],
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }, childCount: result.tracks.length),
+          ),
+        ),
+      ],
+    );
+
+    Widget buildPlaylistGrid() => SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(hPad, 8, hPad, bottomPad),
+      child: PlaylistGrid(items: result.playlists),
+    );
 
     return Column(
       key: const ValueKey('explore_search'),
@@ -429,21 +579,8 @@ class _MusicPageState extends ConsumerState<MusicPage> {
             children: [
               Expanded(
                 child: ChoiceBar<_SearchKind>(
-                  segments: [
-                    (
-                      _SearchKind.songs,
-                      cramped ? '单曲' : '单曲 (${result.tracks.length})',
-                    ),
-                    (
-                      _SearchKind.playlists,
-                      cramped ? '歌单' : '歌单 (${result.playlists.length})',
-                    ),
-                    (
-                      _SearchKind.albums,
-                      cramped ? '专辑' : '专辑 (${result.albums.length})',
-                    ),
-                  ],
-                  value: _searchKind,
+                  segments: segments,
+                  value: effectiveKind,
                   onChanged: (k) => setState(() => _searchKind = k),
                 ),
               ),
@@ -476,207 +613,112 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                     child: ActivityIndicator.page(),
                   )
                 : PageStage(
-                    key: ValueKey(_displayedQuery),
-                    index: _searchKind.index,
-                    itemCount: 3,
+                    key: ValueKey((platform, _displayedQuery)),
+                    index: stageIndex,
+                    itemCount: isSpoken ? 2 : 3,
                     axis: Axis.horizontal,
-                    pageBuilder: (context, idx, _) => switch (_SearchKind
-                        .values[idx]) {
-                      _SearchKind.songs => CustomScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        slivers: [
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              hPad,
-                              4,
-                              hPad,
-                              bottomPad,
-                            ),
-                            sliver: SuperSliverList(
-                              extentEstimation: (index, _) => 60.0,
-                              delegate: SliverChildBuilderDelegate((
-                                context,
-                                index,
-                              ) {
-                                final t = result.tracks[index];
-                                final isCurrent =
-                                    playback.currentTrack?.id == t.id;
-                                return TrackMenu(
-                                  track: t,
-                                  child: PressSurface(
-                                    fill: isCurrent
-                                        ? colorScheme.primary.withValues(
-                                            alpha: 0.10,
-                                          )
-                                        : Colors.transparent,
-                                    shape: AppShape.all(FlowRadius.row),
-                                    onPressed: () => controller.selectTrack(
-                                      result.tracks,
-                                      index,
-                                    ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: FlowGeometry.rowInset,
-                                        vertical: 8,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          TrackArtwork(
-                                            track: t,
-                                            current: isCurrent,
-                                            side: FlowGeometry.thumb,
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  t.name,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: AppTextStyle
-                                                      .subheadline
-                                                      .of(
-                                                        context,
-                                                        emphasized: true,
-                                                      )
-                                                      .copyWith(
-                                                        color: isCurrent
-                                                            ? colorScheme
-                                                                  .primary
-                                                            : null,
-                                                      ),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Text(
-                                                  '${t.artistNames} · ${t.album.name}',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: AppTextStyle.caption1
-                                                      .of(context)
-                                                      .copyWith(
-                                                        color: colorScheme
-                                                            .onSurfaceVariant,
-                                                      ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          Text(
-                                            t.formattedDuration,
-                                            style: AppTextStyle.caption1
-                                                .of(context)
-                                                .copyWith(
-                                                  color: colorScheme
-                                                      .onSurfaceVariant,
-                                                  fontFeatures: const [
-                                                    ui.FontFeature.tabularFigures(),
-                                                  ],
-                                                ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }, childCount: result.tracks.length),
-                            ),
+                    pageBuilder: (context, idx, _) {
+                      if (isSpoken) {
+                        return idx == 0
+                            ? buildPlaylistGrid()
+                            : buildTrackList();
+                      }
+                      return switch (_SearchKind.values[idx]) {
+                        _SearchKind.songs => buildTrackList(),
+                        _SearchKind.playlists => buildPlaylistGrid(),
+                        _SearchKind.albums => ListView.builder(
+                          physics: const BouncingScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(
+                            hPad,
+                            6,
+                            hPad,
+                            bottomPad,
                           ),
-                        ],
-                      ),
-                      _SearchKind.playlists => SingleChildScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        padding: EdgeInsets.fromLTRB(hPad, 8, hPad, bottomPad),
-                        child: PlaylistGrid(items: result.playlists),
-                      ),
-                      _SearchKind.albums => ListView.builder(
-                        physics: const BouncingScrollPhysics(),
-                        padding: EdgeInsets.fromLTRB(hPad, 6, hPad, bottomPad),
-                        itemCount: result.albums.length,
-                        itemBuilder: (context, index) {
-                          final a = result.albums[index];
-                          final cover = a.resizedCover(512);
-                          return ZoomCollectionTrigger(
-                            radius: FlowRadius.row,
-                            detailBuilder: (_) => CollectionDetailPage(
-                              initialTitle: a.name,
-                              initialCoverUrl: a.coverUrl,
-                              albumId: a.id,
-                            ),
-                            cardBuilder: (context, open) => PressSurface(
-                              fill: Colors.transparent,
-                              shape: AppShape.all(FlowRadius.row),
-                              onPressed: open,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: FlowGeometry.rowInset,
-                                  vertical: 8,
-                                ),
-                                child: Row(
-                                  children: [
-                                    ArtworkHero(
-                                      child: ClipRSuperellipse(
-                                        borderRadius: BorderRadius.circular(
-                                          FlowRadius.thumbnail,
-                                        ),
-                                        child:
-                                            (cover != null && cover.isNotEmpty)
-                                            ? MusicArtwork.network(
-                                                cover,
-                                                width: FlowGeometry.thumb,
-                                                height: FlowGeometry.thumb,
-                                              )
-                                            : Container(
-                                                width: FlowGeometry.thumb,
-                                                height: FlowGeometry.thumb,
-                                                color: colorScheme.primary
-                                                    .withValues(alpha: 0.16),
-                                              ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            a.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppTextStyle.subheadline.of(
-                                              context,
-                                              emphasized: true,
-                                            ),
+                          itemCount: result.albums.length,
+                          itemBuilder: (context, index) {
+                            final a = result.albums[index];
+                            final cover = a.resizedCover(512);
+                            return ZoomCollectionTrigger(
+                              radius: FlowRadius.row,
+                              detailBuilder: (_) => CollectionDetailPage(
+                                initialTitle: a.name,
+                                initialCoverUrl: a.coverUrl,
+                                albumId: a.id,
+                                platform: a.platform,
+                              ),
+                              cardBuilder: (context, open) => PressSurface(
+                                fill: Colors.transparent,
+                                shape: AppShape.all(FlowRadius.row),
+                                onPressed: open,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: FlowGeometry.rowInset,
+                                    vertical: 8,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      ArtworkHero(
+                                        child: ClipRSuperellipse(
+                                          borderRadius: BorderRadius.circular(
+                                            FlowRadius.thumbnail,
                                           ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            a.artistName ?? '专辑',
-                                            style: AppTextStyle.caption1
-                                                .of(context)
-                                                .copyWith(
-                                                  color: colorScheme
-                                                      .onSurfaceVariant,
+                                          child:
+                                              (cover != null &&
+                                                  cover.isNotEmpty)
+                                              ? MusicArtwork.network(
+                                                  cover,
+                                                  width: FlowGeometry.thumb,
+                                                  height: FlowGeometry.thumb,
+                                                )
+                                              : Container(
+                                                  width: FlowGeometry.thumb,
+                                                  height: FlowGeometry.thumb,
+                                                  color: colorScheme.primary
+                                                      .withValues(alpha: 0.16),
                                                 ),
-                                          ),
-                                        ],
+                                        ),
                                       ),
-                                    ),
-                                    GlyphIcon(
-                                      AppGlyphs.chevronForward,
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                                  ],
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              a.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppTextStyle.subheadline
+                                                  .of(
+                                                    context,
+                                                    emphasized: true,
+                                                  ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              a.artistName ?? '专辑',
+                                              style: AppTextStyle.caption1
+                                                  .of(context)
+                                                  .copyWith(
+                                                    color: colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      GlyphIcon(
+                                        AppGlyphs.chevronForward,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
-                          );
-                        },
-                      ),
+                            );
+                          },
+                        ),
+                      };
                     },
                   ),
           ),

@@ -13,6 +13,12 @@ abstract class MusicProvider {
   Future<List<PlaylistSummary>> fetchToplists();
   Future<List<String>> fetchHotSearchKeywords();
 
+  Future<List<PlaylistSummary>> fetchCategoryPlaylists({
+    String category = '全部',
+    int limit = 24,
+    int offset = 0,
+  }) async => const [];
+
   Future<SearchResultBundle> search(
     String keyword, {
     int limit = 30,
@@ -21,6 +27,13 @@ abstract class MusicProvider {
 
   Future<CollectionDetailData> fetchPlaylistDetail(int playlistId);
   Future<CollectionDetailData> fetchAlbumDetail(int albumId);
+
+  Future<CollectionDetailData> fetchAlbumPage(
+    int albumId, {
+    int page = 1,
+    int pageSize = 30,
+    bool ascending = true,
+  }) => fetchAlbumDetail(albumId);
 
   Future<SongStreamInfo?> resolveStream(
     Track track, {

@@ -6,7 +6,9 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
+import '../providers/music_provider.dart';
 import '../providers/netease_client.dart';
+import '../providers/ximalaya_client.dart';
 
 /// Optical appearance of floating surfaces (matches PaperBase's `GlassLook`).
 enum GlassLook {
@@ -37,6 +39,8 @@ const List<int> flowSeedColors = [
   0xFF00C7BE, // Cyan Lagoon
 ];
 
+const List<double> spokenPlaybackRates = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
 @immutable
 class AppSettingsState {
   const AppSettingsState({
@@ -50,9 +54,13 @@ class AppSettingsState {
     this.textScale,
     this.sidebarExpanded = true,
     this.preferredQuality = AudioQualityLevel.exhigh,
+    this.spokenPlaybackRate = 1.0,
     this.customApiBaseUrl = '',
     this.neteaseCookie = '',
     this.accountProfile,
+    this.ximalayaCustomApiBaseUrl = '',
+    this.ximalayaCookie = '',
+    this.ximalayaAccountProfile,
     this.preferAmllTtml = true,
     this.showTranslation = true,
     this.showRomanization = true,
@@ -69,14 +77,23 @@ class AppSettingsState {
   final bool sidebarExpanded;
 
   final AudioQualityLevel preferredQuality;
+  final double spokenPlaybackRate;
   final String customApiBaseUrl;
   final String neteaseCookie;
   final NeteaseAccountProfile? accountProfile;
+  final String ximalayaCustomApiBaseUrl;
+  final String ximalayaCookie;
+  final XimalayaAccountProfile? ximalayaAccountProfile;
   final bool preferAmllTtml;
   final bool showTranslation;
   final bool showRomanization;
 
   bool get isLoggedIn => accountProfile != null && neteaseCookie.isNotEmpty;
+  bool get isXimalayaLoggedIn =>
+      ximalayaAccountProfile != null && ximalayaCookie.isNotEmpty;
+
+  bool isLoggedInFor(MusicPlatformId platform) =>
+      platform == MusicPlatformId.ximalaya ? isXimalayaLoggedIn : isLoggedIn;
 
   int get effectiveSeedColor => (dynamicCoverTheme && activeCoverSeed != null)
       ? activeCoverSeed!
@@ -95,10 +112,15 @@ class AppSettingsState {
     bool clearTextScale = false,
     bool? sidebarExpanded,
     AudioQualityLevel? preferredQuality,
+    double? spokenPlaybackRate,
     String? customApiBaseUrl,
     String? neteaseCookie,
     NeteaseAccountProfile? accountProfile,
     bool clearAccount = false,
+    String? ximalayaCustomApiBaseUrl,
+    String? ximalayaCookie,
+    XimalayaAccountProfile? ximalayaAccountProfile,
+    bool clearXimalayaAccount = false,
     bool? preferAmllTtml,
     bool? showTranslation,
     bool? showRomanization,
@@ -116,11 +138,20 @@ class AppSettingsState {
       textScale: clearTextScale ? null : (textScale ?? this.textScale),
       sidebarExpanded: sidebarExpanded ?? this.sidebarExpanded,
       preferredQuality: preferredQuality ?? this.preferredQuality,
+      spokenPlaybackRate: spokenPlaybackRate ?? this.spokenPlaybackRate,
       customApiBaseUrl: customApiBaseUrl ?? this.customApiBaseUrl,
       neteaseCookie: clearAccount ? '' : (neteaseCookie ?? this.neteaseCookie),
       accountProfile: clearAccount
           ? null
           : (accountProfile ?? this.accountProfile),
+      ximalayaCustomApiBaseUrl:
+          ximalayaCustomApiBaseUrl ?? this.ximalayaCustomApiBaseUrl,
+      ximalayaCookie: clearXimalayaAccount
+          ? ''
+          : (ximalayaCookie ?? this.ximalayaCookie),
+      ximalayaAccountProfile: clearXimalayaAccount
+          ? null
+          : (ximalayaAccountProfile ?? this.ximalayaAccountProfile),
       preferAmllTtml: preferAmllTtml ?? this.preferAmllTtml,
       showTranslation: showTranslation ?? this.showTranslation,
       showRomanization: showRomanization ?? this.showRomanization,
@@ -140,6 +171,28 @@ final neteaseClientProvider = Provider<NeteaseClient>((ref) {
   );
 });
 
+final ximalayaClientProvider = Provider<XimalayaClient>((ref) {
+  final prefs = ref.watch(sharedPreferencesProvider);
+  return XimalayaClient(
+    initialCookie: prefs.getString('flow_ximalaya_cookie') ?? '',
+    customApiBaseUrl: prefs.getString('flow_ximalaya_custom_api_url') ?? '',
+  );
+});
+
+final musicProviderByIdProvider =
+    Provider.family<MusicProvider, MusicPlatformId>((ref, platform) {
+      return switch (platform) {
+        MusicPlatformId.netease => ref.watch(neteaseClientProvider),
+        MusicPlatformId.ximalaya => ref.watch(ximalayaClientProvider),
+      };
+    });
+
+/// Pinned per navigator slot in `FlowShell` so outgoing and incoming pages
+/// never swap platforms mid-animation.
+final browsePlatformProvider = Provider<MusicPlatformId>(
+  (ref) => MusicPlatformId.netease,
+);
+
 final appSettingsProvider =
     NotifierProvider<AppSettingsNotifier, AppSettingsState>(
       AppSettingsNotifier.new,
@@ -155,9 +208,13 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
   static const _kTextScale = 'flow_text_scale';
   static const _kSidebarExpanded = 'flow_sidebar_expanded';
   static const _kQuality = 'flow_preferred_quality';
+  static const _kSpokenRate = 'flow_spoken_playback_rate';
   static const _kCustomApi = 'flow_custom_api_url';
   static const _kCookie = 'flow_netease_cookie';
   static const _kProfile = 'flow_netease_profile';
+  static const _kXmCustomApi = 'flow_ximalaya_custom_api_url';
+  static const _kXmCookie = 'flow_ximalaya_cookie';
+  static const _kXmProfile = 'flow_ximalaya_profile';
   static const _kAmll = 'flow_prefer_amll';
   static const _kTrans = 'flow_show_translation';
   static const _kRoma = 'flow_show_romanization';
@@ -188,6 +245,18 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
       } catch (_) {}
     }
 
+    XimalayaAccountProfile? xmProfile;
+    final rawXmProfile = prefs.getString(_kXmProfile);
+    if (rawXmProfile != null && rawXmProfile.isNotEmpty) {
+      try {
+        xmProfile = XimalayaAccountProfile.fromJson(
+          jsonDecode(rawXmProfile) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+
+    final savedRate = (prefs.getDouble(_kSpokenRate) ?? 1.0).clamp(0.5, 3.0);
+
     return AppSettingsState(
       themeMode: themeMode,
       pureBlack: prefs.getBool(_kPureBlack) ?? false,
@@ -198,9 +267,13 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
       textScale: prefs.getDouble(_kTextScale),
       sidebarExpanded: prefs.getBool(_kSidebarExpanded) ?? true,
       preferredQuality: AudioQualityLevel.fromLevel(prefs.getString(_kQuality)),
+      spokenPlaybackRate: savedRate,
       customApiBaseUrl: prefs.getString(_kCustomApi) ?? '',
       neteaseCookie: prefs.getString(_kCookie) ?? '',
       accountProfile: profile,
+      ximalayaCustomApiBaseUrl: prefs.getString(_kXmCustomApi) ?? '',
+      ximalayaCookie: prefs.getString(_kXmCookie) ?? '',
+      ximalayaAccountProfile: xmProfile,
       preferAmllTtml: prefs.getBool(_kAmll) ?? true,
       showTranslation: prefs.getBool(_kTrans) ?? true,
       showRomanization: prefs.getBool(_kRoma) ?? true,
@@ -209,6 +282,7 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
 
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
   NeteaseClient get _client => ref.read(neteaseClientProvider);
+  XimalayaClient get _xmClient => ref.read(ximalayaClientProvider);
 
   Future<void> setThemeMode(ThemeMode mode) async {
     state = state.copyWith(themeMode: mode);
@@ -270,11 +344,26 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
     await _prefs.setString(_kQuality, quality.level);
   }
 
+  Future<void> setSpokenPlaybackRate(double rate) async {
+    final clamped = rate.clamp(0.5, 3.0);
+    state = state.copyWith(spokenPlaybackRate: clamped);
+    await _prefs.setDouble(_kSpokenRate, clamped);
+  }
+
   Future<void> setCustomApiBaseUrl(String url) async {
     final trimmed = url.trim();
     _client.updateCustomApiBaseUrl(trimmed);
     state = state.copyWith(customApiBaseUrl: _client.customApiBaseUrl);
     await _prefs.setString(_kCustomApi, _client.customApiBaseUrl);
+  }
+
+  Future<void> setXimalayaCustomApiBaseUrl(String url) async {
+    final trimmed = url.trim();
+    _xmClient.updateCustomApiBaseUrl(trimmed);
+    state = state.copyWith(
+      ximalayaCustomApiBaseUrl: _xmClient.customApiBaseUrl,
+    );
+    await _prefs.setString(_kXmCustomApi, _xmClient.customApiBaseUrl);
   }
 
   Future<NeteaseAccountProfile?> applyCookieAndVerify(String rawCookie) async {
@@ -292,11 +381,35 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
     return null;
   }
 
+  Future<XimalayaAccountProfile?> applyXimalayaCookieAndVerify(
+    String rawCookie,
+  ) async {
+    _xmClient.updateCookie(rawCookie);
+    final profile = await _xmClient.fetchCurrentAccount();
+    if (profile != null) {
+      state = state.copyWith(
+        ximalayaCookie: _xmClient.cookieString,
+        ximalayaAccountProfile: profile,
+      );
+      await _prefs.setString(_kXmCookie, _xmClient.cookieString);
+      await _prefs.setString(_kXmProfile, jsonEncode(profile.toJson()));
+      return profile;
+    }
+    return null;
+  }
+
   Future<void> logout() async {
     _client.updateCookie('');
     state = state.copyWith(clearAccount: true);
     await _prefs.remove(_kCookie);
     await _prefs.remove(_kProfile);
+  }
+
+  Future<void> logoutXimalaya() async {
+    _xmClient.updateCookie('');
+    state = state.copyWith(clearXimalayaAccount: true);
+    await _prefs.remove(_kXmCookie);
+    await _prefs.remove(_kXmProfile);
   }
 
   Future<void> setPreferAmllTtml(bool enabled) async {

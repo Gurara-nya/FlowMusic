@@ -4,6 +4,7 @@ enum LyricsSourceKind {
   amllTtml('AMLL 逐字'),
   neteaseYrc('网易云逐字'),
   neteaseLrc('网易云歌词'),
+  plainIntro('节目简介'),
   none('纯音乐 / 暂无');
 
   const LyricsSourceKind(this.label);
@@ -75,6 +76,7 @@ class ParsedLyrics {
   );
 
   bool get isEmpty => lines.isEmpty;
+  bool get isPlainIntro => source == LyricsSourceKind.plainIntro;
 
   /// Binary-searches the active lyric line index for [positionMs].
   int activeLineIndex(int positionMs) {
@@ -496,6 +498,39 @@ class LyricsParser {
         .replaceAll('&gt;', '>')
         .replaceAll('&quot;', '"')
         .replaceAll('&apos;', "'");
+  }
+
+  /// Cleans HTML or plain-text episode/album descriptions into readable lines.
+  static ParsedLyrics parsePlainIntro(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return ParsedLyrics.empty;
+    var text = raw
+        .replaceAll(
+          RegExp(r'<\s*(?:br|p|div|li|tr|h[1-6])\b[^>]*>', caseSensitive: false),
+          '\n',
+        )
+        .replaceAll(
+          RegExp(r'</\s*(?:p|div|li|tr|h[1-6])\s*>', caseSensitive: false),
+          '\n',
+        )
+        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&ldquo;', '“')
+        .replaceAll('&rdquo;', '”')
+        .replaceAll('&lsquo;', '‘')
+        .replaceAll('&rsquo;', '’')
+        .replaceAll('&mdash;', '—')
+        .replaceAll('&hellip;', '…')
+        .replaceAll('&#39;', "'");
+    text = _unescapeXml(text);
+    final lines = <LyricLine>[];
+    for (final rawLine in text.split(RegExp(r'[\r\n]+'))) {
+      final cleaned = rawLine.replaceAll(RegExp(r'[ \t]+'), ' ').trim();
+      if (cleaned.isNotEmpty) {
+        lines.add(LyricLine(startMs: 0, endMs: 0, text: cleaned));
+      }
+    }
+    if (lines.isEmpty) return ParsedLyrics.empty;
+    return ParsedLyrics(lines: lines, source: LyricsSourceKind.plainIntro);
   }
 }
 

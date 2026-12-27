@@ -17,6 +17,7 @@ abstract interface class PlaybackOutput {
   Future<void> play();
   Future<void> pause();
   Future<void> setVolume(double volume);
+  Future<void> setPlaybackRate(double rate);
   Future<void> dispose();
 }
 
@@ -80,6 +81,8 @@ class _NativeOutput implements PlaybackOutput {
   @override
   Future<void> setVolume(double volume) => _player.setVolume(volume);
   @override
+  Future<void> setPlaybackRate(double rate) => _player.setPlaybackRate(rate);
+  @override
   Future<void> dispose() {
     _closed = true;
     return _player.dispose();
@@ -139,6 +142,8 @@ class PlaybackSession {
   Future<void>? _flushing;
   Future<void>? _settingVolume;
   double? _volume;
+  Future<void>? _settingRate;
+  double? _rate;
 
   void _duration(Duration d) {
     if (_closed || d <= Duration.zero || d == _length) return;
@@ -169,15 +174,37 @@ class PlaybackSession {
     double volume, {
     required Duration position,
     required bool playing,
+    double rate = 1.0,
   }) async {
     _desired = playing;
+    if ((rate - 1.0).abs() > 0.001) _rate = rate;
     if (position > Duration.zero) _pending = position;
     final length = await output.open(url, volume);
     if (_closed) return;
     if (length != null) _duration(length);
     _ready = true;
     if (_volume != null) await setVolume(_volume!);
+    if (_rate != null) await setPlaybackRate(_rate!);
     await _schedule();
+  }
+
+  Future<void> setPlaybackRate(double rate) {
+    _rate = rate;
+    if (!_ready || _closed) return Future.value();
+    return _settingRate ??= _writeRate();
+  }
+
+  Future<void> _writeRate() async {
+    await Future<void>.value();
+    try {
+      while (_rate != null && !_closed) {
+        final value = _rate!;
+        _rate = null;
+        await output.setPlaybackRate(value);
+      }
+    } finally {
+      _settingRate = null;
+    }
   }
 
   Future<void> setVolume(double volume) {

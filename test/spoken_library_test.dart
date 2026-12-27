@@ -1,242 +1,117 @@
 import 'package:flowmusic/app/shell.dart';
-import 'package:flowmusic/core/settings/app_settings.dart';
-import 'package:flowmusic/core/player/player_controller.dart';
-import 'package:flowmusic/core/spoken/spoken_shelf.dart';
-import 'package:flowmusic/core/spoken/ximalaya_site.dart';
-import 'package:flowmusic/core/spoken/source.dart';
+import 'package:flowmusic/core/library/saved_collections.dart';
 import 'package:flowmusic/core/models/music_models.dart';
-import 'package:flowmusic/ui/ui.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flowmusic/core/player/listening_progress.dart';
+import 'package:flowmusic/core/player/player_controller.dart';
+import 'package:flowmusic/core/spoken/source.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'flow_test_app.dart';
 
-class _Catalog extends FakeNeteaseClient {
-  int requests = 0;
-  @override
-  Future<SearchResultBundle> search(
-    String keyword, {
-    int limit = 30,
-    int offset = 0,
-  }) async {
-    requests++;
-    return super.search(keyword);
-  }
-}
-
 void main() {
   setUpAll(loadFonts);
-  test(
-    'episode and album bookmarks with the same numeric ID survive restart',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-      ProviderContainer build() => ProviderContainer(
-        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
-      );
-      var root = build();
-      final shelf = root.read(spokenShelfProvider.notifier);
-      const album = SpokenRef(SpokenKind.album, 312);
-      const episode = SpokenRef(SpokenKind.episode, 312);
-      await Future.wait([
-        shelf.visit(album, '逐风之旅_喜马拉雅', toggle: true),
-        shelf.visit(episode, '第一集'),
-        shelf.visit(episode, '第一集', toggle: true),
-      ]);
-      for (int i = 1; i <= 44; i++) {
-        await shelf.visit(SpokenRef(SpokenKind.episode, i), '第 $i 集');
-      }
-      expect(root.read(spokenShelfProvider), hasLength(42));
-      await shelf.clearVisits();
-      await root.read(flowSourceProvider.notifier).select(FlowSource.spoken);
-      root.dispose();
-      await prefs.reload();
-      root = build();
-      addTearDown(root.dispose);
-      expect(root.read(flowSourceProvider), FlowSource.spoken);
-      final saved = root.read(spokenShelfProvider);
-      expect(saved.map((item) => item.title), ['第一集', '逐风之旅']);
-      expect(saved.map((item) => item.page), [episode, album]);
-      expect(saved.every((item) => item.saved), true);
-    },
-  );
-  for (final size in [const Size(320, 568), FlowTestApp.wide]) {
-    testWidgets(
-      'two sources share tab navigation and keep queries private at $size',
-      (t) async {
-        final catalog = _Catalog();
-        final app = await FlowTestApp.open(
-          t,
-          size: size,
-          platform: TargetPlatform.android,
-          client: catalog,
-        );
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        final labels = find.descendant(
-          of: find.byKey(const ValueKey('source-choice')),
-          matching: find.text('喜马拉雅'),
-        );
-        expect(labels.hitTestable(), findsOneWidget);
-        await t.tap(labels.hitTestable());
-        await app.run(1050);
-        expect(app.state.read(flowSourceProvider), FlowSource.spoken);
-        expect(find.byKey(const ValueKey('spoken-home')), findsOneWidget);
-        expect(app.state.read(spokenWindowProvider).created, isFalse);
-        await app.go(FlowTab.library);
-        expect(find.text('我的订阅'), findsOneWidget);
-        await app.go(FlowTab.explore);
-        final search = find
-            .byWidgetPredicate(
-              (w) => w is GlyphIcon && w.glyph == Glyphs.search,
-            )
-            .hitTestable();
-        await t.tap(search.first);
-        await app.run(850);
-        await t.enterText(find.byType(EditableText), '建筑之声');
-        await app.run(750);
-        expect(catalog.requests, 0);
-        expect(app.state.read(spokenWindowProvider).created, isFalse);
-        expect(find.textContaining('建筑之声'), findsWidgets);
-        await t.binding.handlePopRoute();
-        await app.run(850);
-        await app.go(FlowTab.home);
-        await t.tap(
-          find
-              .descendant(
-                of: find.byKey(const ValueKey('source-choice')),
-                matching: find.text('网易云'),
-              )
-              .hitTestable(),
-        );
-        await app.run(950);
-        expect(app.state.read(flowSourceProvider), FlowSource.music);
-        expect(find.byKey(const ValueKey('spoken-home')), findsNothing);
-        await app.close();
-      },
-    );
-  }
 
   testWidgets(
-    'the official player pauses music, minimises in place, and releases on new playback',
+    'library isolates NetEase and Ximalaya collections, supports native login sheet and two-way cloud subscription sync',
     (t) async {
+      final xm = FakeXimalayaClient(
+        initialCookie: '1&_token=7788&valid_session',
+      );
       final app = await FlowTestApp.open(
         t,
-        size: FlowTestApp.phone,
-        platform: TargetPlatform.android,
+        ximalayaClient: xm,
+        extraPrefs: {
+          'flow_ximalaya_cookie': '1&_token=7788&valid_session',
+          'flow_ximalaya_profile':
+              '{"uid":7788,"nickname":"流光听书人","isVip":true}',
+        },
       );
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      final music = app.state.read(playerControllerProvider.notifier);
-      await music.playQueue(sampleTracks);
-      await music.seek(const Duration(seconds: 34));
+
+      final player = app.state.read(playerControllerProvider.notifier);
+      await player.toggleLike(sampleTracks.first);
+      await player.toggleLike(sampleSpokenTracks.first);
+
+      // 1. NetEase Library shows only NetEase likes & account
       await app.go(FlowTab.library);
-      await t.tap(find.byKey(const ValueKey('ximalaya-web')));
-      await app.run(850);
-      await t.tap(find.byKey(const ValueKey('xm-login')));
-      await app.run(1170);
-      final session = app.state.read(spokenWindowProvider);
-      expect(session.request, XmSite.login);
-      expect(session.visible, true);
+      expect(find.text('我喜欢的音乐'), findsOneWidget);
+      expect(find.text(' 首歌曲'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('player-sleeve')).hitTestable(),
-        findsNothing,
-        reason: 'the old portal must not intercept the official page',
+        app.state
+            .read(playerControllerProvider)
+            .likedFor(MusicPlatformId.netease)
+            .length,
+        1,
       );
-      expect(find.byKey(const ValueKey('player-sleeve')), findsNothing);
-      expect(app.state.read(playerControllerProvider).isPlaying, false);
-      expect(
-        app.state.read(playerControllerProvider).currentTrack,
-        sampleTracks.first,
-      );
-      expect(
-        find.byKey(const ValueKey('xm-minimise')).hitTestable(),
-        findsOneWidget,
-      );
-      await t.tap(find.byKey(const ValueKey('xm-minimise')));
-      await app.run(980);
-      expect(
-        find.byKey(const ValueKey('xm-return')).hitTestable(),
-        findsOneWidget,
-      );
-      await t.tap(find.byKey(const ValueKey('xm-return')));
-      await app.run(900);
-      expect(app.state.read(spokenWindowProvider).revision, session.revision);
-      await t.binding.handlePopRoute();
-      await app.run(900);
-      expect(app.state.read(spokenWindowProvider).visible, false);
-      await music.play();
-      await app.run(870);
-      expect(app.state.read(spokenWindowProvider).created, false);
-      expect(app.state.read(playerControllerProvider).isPlaying, true);
-      expect(
-        find.byKey(const ValueKey('player-sleeve')).hitTestable(),
-        findsOneWidget,
-      );
-      await app.close();
-    },
-  );
+      expect(find.text('流光听书人'), findsNothing);
 
-  testWidgets('a music detail stays in the music stack across a spoken visit', (
-    t,
-  ) async {
-    final app = await FlowTestApp.open(t, platform: TargetPlatform.android);
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final tile = find.text('深夜光学氛围精选').first;
-    await t.tap(tile);
-    await app.run(1000);
-    final list = find.byKey(const ValueKey('detail_track_list'));
-    expect(list, findsOneWidget);
-    await app.go(FlowTab.explore);
-    await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
-    await app.run(1000);
-    await app.go(FlowTab.home);
-    expect(list, findsNothing);
-    expect(find.byKey(const ValueKey('spoken-home')), findsOneWidget);
-    await app.state.read(flowSourceProvider.notifier).select(FlowSource.music);
-    await app.run(1000);
-    expect(list, findsOneWidget);
-    await FlowShell.back(FlowTab.home);
-    await app.run(1100);
-    await app.close();
-  });
+      // 2. Switch to Ximalaya Library -> shows Ximalaya account, VIP badge, likes & cloud 我的订阅
+      await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
+      await app.run(900);
+      expect(find.text('流光听书人'), findsOneWidget);
+      expect(find.text('VIP 会员'), findsOneWidget);
+      expect(find.text('我喜欢的声音'), findsOneWidget);
+      expect(find.text(' 集节目'), findsOneWidget);
+      expect(
+        app.state
+            .read(playerControllerProvider)
+            .likedFor(MusicPlatformId.ximalaya)
+            .length,
+        1,
+      );
+      expect(find.text('我的订阅 (1)'), findsOneWidget);
+      expect(find.text('晚间历史漫谈'), findsOneWidget);
 
-  testWidgets(
-    'settings sends spoken queries only to the selected source on submit',
-    (t) async {
-      final catalog = _Catalog();
-      final app = await FlowTestApp.open(
-        t,
-        size: FlowTestApp.phone,
-        platform: TargetPlatform.android,
-        client: catalog,
-      );
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      await app.state
-          .read(flowSourceProvider.notifier)
-          .select(FlowSource.spoken);
-      await app.go(FlowTab.settings);
-      await t.tap(
-        find
-            .byWidgetPredicate(
-              (w) => w is GlyphIcon && w.glyph == Glyphs.search,
-            )
-            .hitTestable()
-            .first,
-      );
-      await app.run(710);
-      await t.enterText(find.byType(EditableText), '听书测试');
-      await app.run(610);
-      expect(catalog.requests, 0);
-      expect(app.state.read(spokenWindowProvider).created, false);
-      await t.tap(find.byKey(const ValueKey('send-spoken-search')));
+      // 3. Open multi-page Ximalaya album on Home tab -> verify range pills, sort toggle, resume button & cloud subscribe sync
+      app.state
+          .read(listeningProgressProvider.notifier)
+          .recordProgress(
+            const Track(
+              id: 9001002,
+              name: '第 2 集 · 星海航程',
+              artists: [ArtistRef(id: 81, name: '有声剧场')],
+              album: AlbumRef(
+                id: 9001,
+                name: '深空纪元有声剧',
+                platform: MusicPlatformId.ximalaya,
+              ),
+              durationMs: 1800000,
+              platform: MusicPlatformId.ximalaya,
+              orderNo: 2,
+            ),
+            position: const Duration(minutes: 8, seconds: 15),
+            duration: const Duration(minutes: 30),
+            immediateSave: true,
+          );
+
+      await app.go(FlowTab.home);
+      await t.tap(find.text('深空纪元有声剧').first);
+      await app.run(900);
+
+      expect(find.text('选集 · 共 75 集'), findsOneWidget);
+      expect(find.text('1-30'), findsOneWidget);
+      expect(find.text('31-60'), findsOneWidget);
+      expect(find.text('61-75'), findsOneWidget);
+      expect(find.textContaining('继续播放 · 第2集 08:15'), findsOneWidget);
+
+      // Toggle ascending -> descending
+      await t.tap(find.byKey(const ValueKey('xm-episode-sort')));
       await app.run(650);
+      expect(find.text('倒序'), findsOneWidget);
+      expect(find.text('第 75 集 · 星海航程'), findsOneWidget);
+
+      // Bookmark star syncs subscription to Ximalaya cloud AND local SavedCollections
+      expect(xm.cloudSubscribedIds.contains(9001), isFalse);
+      await t.tap(find.byKey(const ValueKey('save-collection')));
+      await app.run(500);
+      expect(xm.cloudSubscribedIds.contains(9001), isTrue);
       expect(
-        app.state.read(spokenWindowProvider).request,
-        XmSite.search('听书测试'),
+        app.state
+            .read(savedCollectionsProvider)
+            .any((c) => c.platform == MusicPlatformId.ximalaya && c.id == 9001),
+        isTrue,
       );
-      expect(catalog.requests, 0);
+
       await app.close();
     },
   );

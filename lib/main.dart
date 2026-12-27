@@ -6,10 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
 import 'app/player_effects.dart';
+import 'app/shell.dart';
 import 'core/player/system_playback.dart';
 import 'core/settings/app_settings.dart';
 import 'core/spoken/source.dart';
-import 'core/spoken/ximalaya_site.dart';
 import 'core/update/update_controller.dart';
 
 Future<void> main(List<String> args) async {
@@ -20,17 +20,10 @@ Future<void> main(List<String> args) async {
   final root = ProviderContainer(
     overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
   );
-  // A fixed local shortcut. Never accept a login URL or session on the CLI.
   if (args.contains('--ximalaya-login') ||
       args.contains('--ximalaya-subscriptions')) {
     unawaited(root.read(flowSourceProvider.notifier).select(FlowSource.spoken));
-    root
-        .read(spokenWindowProvider.notifier)
-        .open(
-          args.contains('--ximalaya-login')
-              ? XmSite.login
-              : XmSite.subscriptions,
-        );
+    root.read(flowTabProvider.notifier).select(FlowTab.library);
   }
   startFlowMusic(root);
   unawaited(_checkAfterLaunch(root));

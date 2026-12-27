@@ -7,9 +7,6 @@ import 'package:flowmusic/core/models/music_models.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
 import 'package:flowmusic/core/player/system_playback.dart';
 import 'package:flowmusic/core/settings/app_settings.dart';
-import 'package:flowmusic/core/spoken/site_reader.dart';
-import 'package:flowmusic/core/spoken/transport.dart';
-import 'package:flowmusic/core/spoken/ximalaya_site.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -50,6 +47,7 @@ void main() {
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
         neteaseClientProvider.overrideWithValue(client ?? FakeNeteaseClient()),
+        ximalayaClientProvider.overrideWithValue(FakeXimalayaClient()),
         audioEngineEnabledProvider.overrideWithValue(false),
       ],
     );
@@ -64,69 +62,30 @@ void main() {
     });
   }
 
-  testWidgets('a spoken session owns the media keys until it exits', (t) async {
-    await initialize();
-    await player.playQueue(sampleTracks);
-    await player.pause();
-    final original = app().currentTrack;
-    final commands = <SiteAction>[];
-    int head = 14;
-    bool playing = true;
-    final spoken = root.read(spokenTransportProvider);
-    spoken.attach((command, {SpokenRef? episode, int? seconds}) async {
-      if (command == SiteAction.status) {
-        return {
-          'title': '科学随声听',
-          'key': 'sound/801',
-          'position': head * 1000,
-          'duration': 273000,
-          'ready': true,
-          'playing': playing,
-          'seek': true,
-          'previous': true,
-          'next': true,
-        };
-      }
-      commands.add(command);
-      if (command == SiteAction.pause) playing = false;
-      if (command == SiteAction.play) playing = true;
-      if (command == SiteAction.seek) head = seconds!;
-      return {'ok': true};
-    }, showSite: () => fail('should not require site'));
-    Future<void> report() async {
-      await t.pump(const Duration(milliseconds: 235));
-      await t.pump();
-    }
-
-    await report();
-    expect(handler.mediaItem.value?.id, 'ximalaya:801');
-    expect(handler.mediaItem.value?.title, '科学随声听');
-    expect(os().playing, true);
-    expect(handler.queue.value.single.title, '科学随声听');
-    await handler.pause();
-    await report();
-    expect(os().playing, false);
-    await handler.seek(const Duration(seconds: 45));
-    await report();
-    expect(os().updatePosition.inSeconds, 45);
-    await handler.play();
-    await report();
-    await handler.skipToNext();
-    await handler.skipToPrevious();
-    expect(commands, [
-      SiteAction.pause,
-      SiteAction.seek,
-      SiteAction.play,
-      SiteAction.next,
-      SiteAction.previous,
-    ]);
-    expect(app().currentTrack, original);
-    expect(app().isPlaying, false);
-    spoken.detach();
-    await t.pump();
-    expect(handler.mediaItem.value?.title, original?.name);
-    expect(os().playing, false);
-  });
+  testWidgets(
+    'unified spoken tracks publish ximalaya media item, speed and 15s skip steps',
+    (t) async {
+      await initialize();
+      await player.playQueue(sampleSpokenTracks.take(2).toList());
+      expect(handler.mediaItem.value?.id, 'ximalaya:8001');
+      expect(handler.mediaItem.value?.title, '第一章 科学边界');
+      expect(os().playing, isTrue);
+      await player.setPlaybackRate(1.5);
+      expect(os().speed, closeTo(1.5, 0.01));
+      await handler.pause();
+      await handler.seek(const Duration(seconds: 60));
+      expect(app().position, const Duration(seconds: 60));
+      await handler.rewind();
+      expect(app().position, const Duration(seconds: 45));
+      await handler.fastForward();
+      expect(app().position, const Duration(seconds: 60));
+      await handler.play();
+      await handler.skipToNext();
+      expect(handler.mediaItem.value?.id, 'ximalaya:8002');
+      await handler.pause();
+      expect(os().playing, isFalse);
+    },
+  );
 
   testWidgets(
     'cold history is silent, notification mirrors the one app player and never reveals a stream URL',

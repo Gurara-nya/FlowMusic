@@ -14,18 +14,46 @@ import '../explore/explore_page.dart';
 
 // These endpoints have different cache and network latencies. The first
 // usable shelf is allowed to paint before the other requests settle.
-final _songs = FutureProvider<List<Track>>((ref) {
-  ref.watch(appSettingsProvider.select((s) => s.accountProfile?.userId));
-  return ref.watch(neteaseClientProvider).fetchDailyRecommendedSongs();
-});
-final recommendedPlaylistsProvider = FutureProvider<List<PlaylistSummary>>((
+final _songs = FutureProvider.family<List<Track>, MusicPlatformId>((
   ref,
+  platform,
 ) {
-  ref.watch(appSettingsProvider.select((s) => s.accountProfile?.userId));
-  return ref.watch(neteaseClientProvider).fetchRecommendedPlaylists(limit: 16);
+  if (platform == MusicPlatformId.ximalaya) {
+    ref.watch(
+      appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid),
+    );
+  } else {
+    ref.watch(appSettingsProvider.select((s) => s.accountProfile?.userId));
+  }
+  return ref
+      .watch(musicProviderByIdProvider(platform))
+      .fetchDailyRecommendedSongs();
 });
-final _charts = FutureProvider<List<PlaylistSummary>>((ref) async {
-  final result = await ref.watch(neteaseClientProvider).fetchToplists();
+
+final recommendedPlaylistsProvider =
+    FutureProvider.family<List<PlaylistSummary>, MusicPlatformId>((
+      ref,
+      platform,
+    ) {
+      if (platform == MusicPlatformId.ximalaya) {
+        ref.watch(
+          appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid),
+        );
+      } else {
+        ref.watch(appSettingsProvider.select((s) => s.accountProfile?.userId));
+      }
+      return ref
+          .watch(musicProviderByIdProvider(platform))
+          .fetchRecommendedPlaylists(limit: 16);
+    });
+
+final _charts = FutureProvider.family<List<PlaylistSummary>, MusicPlatformId>((
+  ref,
+  platform,
+) async {
+  final result = await ref
+      .watch(musicProviderByIdProvider(platform))
+      .fetchToplists();
   return result.take(10).toList(growable: false);
 });
 
@@ -46,13 +74,14 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _refresh() async {
+    final platform = ref.read(browsePlatformProvider);
     // Keep the previous data visible and wait for the last request only
     // when ending an explicit pull-to-refresh.
     try {
       await Future.wait<Object>([
-        ref.refresh(_songs.future),
-        ref.refresh(recommendedPlaylistsProvider.future),
-        ref.refresh(_charts.future),
+        ref.refresh(_songs(platform).future),
+        ref.refresh(recommendedPlaylistsProvider(platform).future),
+        ref.refresh(_charts(platform).future),
       ]);
     } catch (_) {
       // Each section reports its own retry action.
@@ -61,9 +90,11 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final songs = ref.watch(_songs);
-    final lists = ref.watch(recommendedPlaylistsProvider);
-    final charts = ref.watch(_charts);
+    final platform = ref.watch(browsePlatformProvider);
+    final isSpoken = platform == MusicPlatformId.ximalaya;
+    final songs = ref.watch(_songs(platform));
+    final lists = ref.watch(recommendedPlaylistsProvider(platform));
+    final charts = ref.watch(_charts(platform));
     final tracks = songs.value ?? const <Track>[];
     final toplists = charts.value ?? const <PlaylistSummary>[];
     final failed =
@@ -73,12 +104,15 @@ class _HomePageState extends ConsumerState<HomePage> {
         songs.hasError &&
         lists.hasError &&
         charts.hasError;
-    final loggedIn = ref.watch(appSettingsProvider.select((s) => s.isLoggedIn));
+    final loggedIn = ref.watch(
+      appSettingsProvider.select((s) => s.isLoggedInFor(platform)),
+    );
     final hPad = context.listInsets.margin;
 
     return MusicPage(
       title: '推荐',
-      isLoading: songs.isLoading || lists.isLoading || charts.isLoading,
+      isLoading:
+          songs.isRefreshing || lists.isRefreshing || charts.isRefreshing,
       onRefresh: _refresh,
       body: Builder(
         builder: (innerContext) {
@@ -128,27 +162,32 @@ class _HomePageState extends ConsumerState<HomePage> {
                               songs: tracks,
                               loading: songs.isLoading && tracks.isEmpty,
                               isLoggedIn: loggedIn,
+                              isSpoken: isSpoken,
                             ),
                           ),
                         ),
 
-                        // 1. Recommended Playlists Shelf (with OpenContainer.zoom!)
+                        // 1. Recommended Playlists / Albums Shelf (with OpenContainer.zoom!)
                         SliverPadding(
                           padding: EdgeInsets.fromLTRB(hPad, 17, hPad, 10),
                           sliver: SliverToBoxAdapter(
-                            child: _ShelfHeading(title: '甄选歌单'),
+                            child: _ShelfHeading(
+                              title: isSpoken ? '热门专辑' : '甄选歌单',
+                            ),
                           ),
                         ),
                         SliverToBoxAdapter(
                           child: _PlaylistSection(
                             state: lists,
                             inset: hPad,
-                            retry: () =>
-                                ref.invalidate(recommendedPlaylistsProvider),
+                            emptyText: isSpoken ? '暂无专辑' : '暂无歌单',
+                            retry: () => ref.invalidate(
+                              recommendedPlaylistsProvider(platform),
+                            ),
                           ),
                         ),
 
-                        // 2. Multi-column Paged Song Recommendations
+                        // 2. Multi-column Paged Song / Episode Recommendations
                         if (tracks.isNotEmpty || !songs.hasValue) ...[
                           SliverPadding(
                             padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 7),
@@ -157,7 +196,9 @@ class _HomePageState extends ConsumerState<HomePage> {
                                 children: [
                                   Expanded(
                                     child: _ShelfHeading(
-                                      title: loggedIn ? '每日歌曲推荐' : '热门新歌',
+                                      title: isSpoken
+                                          ? (loggedIn ? '每日精选声音' : '热门声音')
+                                          : (loggedIn ? '每日歌曲推荐' : '热门新歌'),
                                     ),
                                   ),
                                   TonalButton(
@@ -186,7 +227,9 @@ class _HomePageState extends ConsumerState<HomePage> {
                                   ? _PendingSongs(
                                       inset: hPad,
                                       retry: songs.hasError
-                                          ? () => ref.invalidate(_songs)
+                                          ? () => ref.invalidate(
+                                              _songs(platform),
+                                            )
                                           : null,
                                     )
                                   : _HorizontalSongColumnsShelf(
@@ -202,14 +245,17 @@ class _HomePageState extends ConsumerState<HomePage> {
                           SliverPadding(
                             padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 12),
                             sliver: SliverToBoxAdapter(
-                              child: const _ShelfHeading(title: '官方排行榜'),
+                              child: _ShelfHeading(
+                                title: isSpoken ? '喜马拉雅排行榜' : '官方排行榜',
+                              ),
                             ),
                           ),
                           SliverToBoxAdapter(
                             child: _PlaylistSection(
                               state: charts,
                               inset: hPad,
-                              retry: () => ref.invalidate(_charts),
+                              emptyText: isSpoken ? '暂无榜单' : '暂无歌单',
+                              retry: () => ref.invalidate(_charts(platform)),
                             ),
                           ),
                         ],
@@ -230,10 +276,12 @@ class _PlaylistSection extends StatelessWidget {
     required this.state,
     required this.inset,
     required this.retry,
+    this.emptyText = '暂无歌单',
   });
   final AsyncValue<List<PlaylistSummary>> state;
   final double inset;
   final VoidCallback retry;
+  final String emptyText;
 
   @override
   Widget build(BuildContext context) {
@@ -250,7 +298,7 @@ class _PlaylistSection extends StatelessWidget {
               ),
             )
           : state.hasValue
-          ? const Center(child: Text('暂无歌单'))
+          ? Center(child: Text(emptyText))
           : null,
     );
   }
@@ -334,10 +382,11 @@ class _FeaturedFlowingHeroCard extends ConsumerStatefulWidget {
     required this.songs,
     required this.loading,
     required this.isLoggedIn,
+    this.isSpoken = false,
   });
 
   final List<Track> songs;
-  final bool isLoggedIn, loading;
+  final bool isLoggedIn, loading, isSpoken;
 
   @override
   ConsumerState<_FeaturedFlowingHeroCard> createState() =>
@@ -422,14 +471,22 @@ class _FeaturedFlowingHeroCardState
                             Row(
                               children: [
                                 GlyphIcon(
-                                  MusicGlyphs.musicNote,
+                                  widget.isSpoken
+                                      ? MusicGlyphs.volume
+                                      : MusicGlyphs.musicNote,
                                   size: 16,
                                   color: ink,
                                 ),
                                 const SizedBox(width: 6),
                                 Flexible(
                                   child: Text(
-                                    widget.isLoggedIn ? '每日 6:00 更新' : '流光精选',
+                                    widget.isSpoken
+                                        ? (widget.isLoggedIn
+                                              ? '有声随心听'
+                                              : '流光听书精选')
+                                        : (widget.isLoggedIn
+                                              ? '每日 6:00 更新'
+                                              : '流光精选'),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -446,7 +503,9 @@ class _FeaturedFlowingHeroCardState
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                widget.isLoggedIn ? '今日推荐' : '今日热歌',
+                                widget.isSpoken
+                                    ? (widget.isLoggedIn ? '每日必听' : '热门必听')
+                                    : (widget.isLoggedIn ? '今日推荐' : '今日热歌'),
                                 style: TextStyle(
                                   color: ink,
                                   fontSize: 27 + 4 * spread,
@@ -458,8 +517,12 @@ class _FeaturedFlowingHeroCardState
                             const SizedBox(height: 3),
                             ChangingText(
                               firstSong != null
-                                  ? '${firstSong.artistNames} 等 ${widget.songs.length} 首'
-                                  : (widget.loading ? '正在获取歌曲…' : '暂无推荐'),
+                                  ? '${firstSong.artistNames} 等 ${widget.songs.length} ${widget.isSpoken ? "集" : "首"}'
+                                  : (widget.loading
+                                        ? (widget.isSpoken
+                                              ? '正在获取节目…'
+                                              : '正在获取歌曲…')
+                                        : '暂无推荐'),
                               style: TextStyle(
                                 color: ink.withValues(alpha: .73),
                                 fontSize: 13,
@@ -705,7 +768,7 @@ class _HorizontalSongColumnsShelf extends ConsumerWidget {
                       for (int i = start; i < end; i++)
                         _CompactOpticalSongRow(
                           track: tracks[i],
-                          isCurrent: playback.currentTrack?.id == tracks[i].id,
+                          isCurrent: playback.currentTrack == tracks[i],
                           isLiked: playback.isLiked(tracks[i]),
                           onPlay: () => controller.selectTrack(tracks, i),
                           onLike: () => controller.toggleLike(tracks[i]),

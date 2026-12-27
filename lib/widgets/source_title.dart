@@ -3,8 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/spoken/source.dart';
-import '../../ui/ui.dart';
+import '../core/spoken/source.dart';
+import '../ui/ui.dart';
 
 class SourceTitle extends ConsumerWidget {
   const SourceTitle(this.title, {super.key});

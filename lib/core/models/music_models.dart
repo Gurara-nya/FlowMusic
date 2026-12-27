@@ -1,12 +1,20 @@
 import 'package:flutter/foundation.dart';
 
 enum MusicPlatformId {
-  netease('netease', '网易云音乐', '网易云');
+  netease('netease', '网易云音乐', '网易云'),
+  ximalaya('ximalaya', '喜马拉雅', '喜马拉雅');
 
   const MusicPlatformId(this.id, this.displayName, this.shortName);
   final String id;
   final String displayName;
   final String shortName;
+
+  static MusicPlatformId fromId(String? raw) {
+    for (final p in MusicPlatformId.values) {
+      if (p.id == raw) return p;
+    }
+    return MusicPlatformId.netease;
+  }
 }
 
 enum AudioQualityLevel {
@@ -65,6 +73,7 @@ class AlbumRef {
     this.artistName,
     this.publishTime,
     this.size,
+    this.platform = MusicPlatformId.netease,
   });
 
   final int id;
@@ -73,8 +82,10 @@ class AlbumRef {
   final String? artistName;
   final int? publishTime;
   final int? size;
+  final MusicPlatformId platform;
 
-  String? resizedCover([int px = 384]) => resizeNeteaseImage(coverUrl, px);
+  String? resizedCover([int px = 384]) =>
+      resizePlatformImage(coverUrl, px, platform: platform);
 
   factory AlbumRef.fromJson(Map<String, dynamic> json) {
     String? artist;
@@ -87,13 +98,17 @@ class AlbumRef {
         artist = first['name']?.toString();
       }
     }
+    final platform = MusicPlatformId.fromId(json['platform']?.toString());
     return AlbumRef(
       id: _asInt(json['id']),
       name: (json['name'] ?? '未知专辑').toString(),
-      coverUrl: _httpsOrNull(json['picUrl'] ?? json['blurPicUrl']),
+      coverUrl: platform == MusicPlatformId.ximalaya
+          ? normalizeXimalayaImage(json['picUrl'] ?? json['blurPicUrl'])
+          : _httpsOrNull(json['picUrl'] ?? json['blurPicUrl']),
       artistName: artist,
       publishTime: _asNullableInt(json['publishTime']),
       size: _asNullableInt(json['size']),
+      platform: platform,
     );
   }
 
@@ -104,6 +119,7 @@ class AlbumRef {
         'artist': artistName != null ? {'name': artistName} : null,
         'publishTime': publishTime,
         'size': size,
+        'platform': platform.id,
       };
 }
 
@@ -118,6 +134,13 @@ class Track {
     this.fee = 0,
     this.alias,
     this.platform = MusicPlatformId.netease,
+    this.orderNo,
+    this.isPaid = false,
+    this.isFree = true,
+    this.isVipFree = false,
+    this.isAuthorized = true,
+    this.intro,
+    this.breakSecond,
   });
 
   final int id;
@@ -128,27 +151,55 @@ class Track {
   final int fee;
   final String? alias;
   final MusicPlatformId platform;
+  final int? orderNo;
+  final bool isPaid;
+  final bool isFree;
+  final bool isVipFree;
+  final bool isAuthorized;
+  final String? intro;
+  final int? breakSecond;
 
-  String get artistNames =>
-      artists.isEmpty ? '未知歌手' : artists.map((a) => a.name).join(' / ');
+  String get artistNames => artists.isEmpty
+      ? (platform == MusicPlatformId.ximalaya ? '未知主播' : '未知歌手')
+      : artists.map((a) => a.name).join(' / ');
 
   String? get coverUrl => album.coverUrl;
 
-  String? resizedCover([int px = 384]) => album.resizedCover(px);
+  String? resizedCover([int px = 384]) =>
+      resizePlatformImage(album.coverUrl, px, platform: platform);
 
   Duration get duration => Duration(milliseconds: durationMs);
 
-  bool get isVipTrack => fee == 1 || fee == 4;
+  bool get isVipTrack => platform == MusicPlatformId.ximalaya
+      ? ((isPaid || isVipFree) && !isFree)
+      : (fee == 1 || fee == 4);
+
+  String? get accessBadge {
+    if (platform == MusicPlatformId.ximalaya) {
+      if (isVipFree && !isFree) return 'VIP';
+      if (isPaid && !isFree) return '付费';
+      if ((isPaid || isVipFree) && isFree) return '试听';
+      return null;
+    }
+    return isVipTrack ? 'VIP' : null;
+  }
 
   String get formattedDuration {
     // Match the transport's elapsed second and total duration.
     final totalSec = durationMs ~/ 1000;
+    if (platform == MusicPlatformId.ximalaya && totalSec >= 3600) {
+      final h = totalSec ~/ 3600;
+      final m = (totalSec % 3600) ~/ 60;
+      final s = totalSec % 60;
+      return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
     final m = totalSec ~/ 60;
     final s = totalSec % 60;
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
   factory Track.fromNeteaseJson(Map<String, dynamic> raw) {
+    final platform = MusicPlatformId.fromId(raw['platform']?.toString());
     final json = raw['song'] is Map<String, dynamic>
         ? raw['song'] as Map<String, dynamic>
         : raw;
@@ -163,16 +214,26 @@ class Track {
 
     final rawAlbum = (json['al'] ?? json['album']);
     AlbumRef album = rawAlbum is Map<String, dynamic>
-        ? AlbumRef.fromJson(rawAlbum)
-        : const AlbumRef(id: 0, name: '单曲');
+        ? AlbumRef.fromJson({
+            ...rawAlbum,
+            if (rawAlbum['platform'] == null) 'platform': platform.id,
+          })
+        : AlbumRef(
+            id: 0,
+            name: platform == MusicPlatformId.ximalaya ? '单集' : '单曲',
+            platform: platform,
+          );
 
     // Personalized newsong sometimes places picUrl at outer level
     if (album.coverUrl == null && raw['picUrl'] != null) {
       album = AlbumRef(
         id: album.id,
         name: album.name,
-        coverUrl: _httpsOrNull(raw['picUrl']),
+        coverUrl: platform == MusicPlatformId.ximalaya
+            ? normalizeXimalayaImage(raw['picUrl'])
+            : _httpsOrNull(raw['picUrl']),
         artistName: album.artistName,
+        platform: platform,
       );
     }
 
@@ -190,6 +251,14 @@ class Track {
       durationMs: _asInt(json['dt'] ?? json['duration']),
       fee: _asInt(json['fee']),
       alias: alias,
+      platform: platform,
+      orderNo: _asNullableInt(raw['orderNo']),
+      isPaid: raw['isPaid'] == true,
+      isFree: raw['isFree'] != false,
+      isVipFree: raw['isVipFree'] == true,
+      isAuthorized: raw['isAuthorized'] != false,
+      intro: raw['intro']?.toString(),
+      breakSecond: _asNullableInt(raw['breakSecond']),
     );
   }
 
@@ -201,6 +270,14 @@ class Track {
         'dt': durationMs,
         'fee': fee,
         'alia': alias != null ? [alias] : const [],
+        'platform': platform.id,
+        if (orderNo != null) 'orderNo': orderNo,
+        if (isPaid) 'isPaid': true,
+        if (!isFree) 'isFree': false,
+        if (isVipFree) 'isVipFree': true,
+        if (!isAuthorized) 'isAuthorized': false,
+        if (intro != null && intro!.isNotEmpty) 'intro': intro,
+        if (breakSecond != null) 'breakSecond': breakSecond,
       };
 
   @override
@@ -225,6 +302,10 @@ class PlaylistSummary {
     this.updateFrequency,
     this.isLikedList = false,
     this.isChart = false,
+    this.isAlbum = false,
+    this.isVip = false,
+    this.isPaid = false,
+    this.platform = MusicPlatformId.netease,
   });
 
   final int id;
@@ -237,19 +318,25 @@ class PlaylistSummary {
   final String? updateFrequency;
   final bool isLikedList;
   final bool isChart;
+  final bool isAlbum;
+  final bool isVip;
+  final bool isPaid;
+  final MusicPlatformId platform;
 
-  String? resizedCover([int px = 420]) => resizeNeteaseImage(coverUrl, px);
+  String? resizedCover([int px = 420]) =>
+      resizePlatformImage(coverUrl, px, platform: platform);
 
   String get subtitle {
     if (updateFrequency != null && updateFrequency!.isNotEmpty) {
       return updateFrequency!;
     }
+    final unit = platform == MusicPlatformId.ximalaya ? '集' : '首';
     if (trackCount > 0 && creatorName != null && creatorName!.isNotEmpty) {
-      return '$creatorName · $trackCount 首';
+      return '$creatorName · $trackCount $unit';
     }
-    if (trackCount > 0) return '$trackCount 首';
+    if (trackCount > 0) return '$trackCount $unit';
     if (creatorName != null && creatorName!.isNotEmpty) return creatorName!;
-    return '精选歌单';
+    return platform == MusicPlatformId.ximalaya ? '精选专辑' : '精选歌单';
   }
 
   factory PlaylistSummary.fromNeteaseJson(
@@ -291,6 +378,13 @@ class CollectionDetailData {
     this.coverUrl,
     this.description,
     this.isAlbum = false,
+    this.platform = MusicPlatformId.netease,
+    this.totalTrackCount,
+    this.pageNum = 1,
+    this.pageSize = 30,
+    this.ascending = true,
+    this.isSubscribed,
+    this.lastPlayTrackId,
   });
 
   final int id;
@@ -300,8 +394,52 @@ class CollectionDetailData {
   final String? description;
   final List<Track> tracks;
   final bool isAlbum;
+  final MusicPlatformId platform;
+  final int? totalTrackCount;
+  final int pageNum;
+  final int pageSize;
+  final bool ascending;
+  final bool? isSubscribed;
+  final int? lastPlayTrackId;
 
-  String? resizedCover([int px = 512]) => resizeNeteaseImage(coverUrl, px);
+  int get effectiveTotalCount => totalTrackCount ?? tracks.length;
+  bool get hasMorePages =>
+      totalTrackCount != null && tracks.length < totalTrackCount!;
+
+  String? resizedCover([int px = 512]) =>
+      resizePlatformImage(coverUrl, px, platform: platform);
+
+  CollectionDetailData copyWith({
+    String? title,
+    String? subtitle,
+    String? coverUrl,
+    String? description,
+    List<Track>? tracks,
+    bool? isAlbum,
+    int? totalTrackCount,
+    int? pageNum,
+    int? pageSize,
+    bool? ascending,
+    bool? isSubscribed,
+    int? lastPlayTrackId,
+  }) {
+    return CollectionDetailData(
+      id: id,
+      title: title ?? this.title,
+      subtitle: subtitle ?? this.subtitle,
+      coverUrl: coverUrl ?? this.coverUrl,
+      description: description ?? this.description,
+      tracks: tracks ?? this.tracks,
+      isAlbum: isAlbum ?? this.isAlbum,
+      platform: platform,
+      totalTrackCount: totalTrackCount ?? this.totalTrackCount,
+      pageNum: pageNum ?? this.pageNum,
+      pageSize: pageSize ?? this.pageSize,
+      ascending: ascending ?? this.ascending,
+      isSubscribed: isSubscribed ?? this.isSubscribed,
+      lastPlayTrackId: lastPlayTrackId ?? this.lastPlayTrackId,
+    );
+  }
 }
 
 @immutable
@@ -313,6 +451,9 @@ class SongStreamInfo {
     this.format = 'mp3',
     this.sizeBytes = 0,
     this.isTrial = false,
+    this.isLocked = false,
+    this.lockReason,
+    this.customBadge,
   });
 
   final String url;
@@ -321,8 +462,12 @@ class SongStreamInfo {
   final String format;
   final int sizeBytes;
   final bool isTrial;
+  final bool isLocked;
+  final String? lockReason;
+  final String? customBadge;
 
   String get badgeText {
+    if (customBadge != null && customBadge!.isNotEmpty) return customBadge!;
     final fmt = format.toUpperCase();
     if (quality == AudioQualityLevel.hires) return 'Hi-Res';
     if (quality == AudioQualityLevel.lossless || fmt == 'FLAC') return '无损 FLAC';
@@ -408,6 +553,39 @@ class NeteaseAccountProfile {
 }
 
 @immutable
+class XimalayaAccountProfile {
+  const XimalayaAccountProfile({
+    required this.uid,
+    required this.nickname,
+    this.avatarUrl,
+    this.isVip = false,
+  });
+
+  final int uid;
+  final String nickname;
+  final String? avatarUrl;
+  final bool isVip;
+
+  factory XimalayaAccountProfile.fromJson(Map<String, dynamic> json) {
+    return XimalayaAccountProfile(
+      uid: _asInt(json['uid'] ?? json['userId']),
+      nickname: (json['nickname'] ?? json['nickName'] ?? '喜马拉雅听友').toString(),
+      avatarUrl: normalizeXimalayaImage(
+        json['avatarUrl'] ?? json['logoPic'] ?? json['mobileSmallPic'],
+      ),
+      isVip: json['isVip'] == true || _asInt(json['vipType']) > 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'uid': uid,
+        'nickname': nickname,
+        'avatarUrl': avatarUrl,
+        'isVip': isVip,
+      };
+}
+
+@immutable
 class SearchResultBundle {
   const SearchResultBundle({
     this.tracks = const [],
@@ -420,7 +598,52 @@ class SearchResultBundle {
   final List<AlbumRef> albums;
 }
 
+String? normalizeXimalayaImage(Object? value) {
+  if (value == null) return null;
+  var s = value.toString().trim();
+  if (s.isEmpty) return null;
+  final bangIdx = s.indexOf('!op_type=');
+  if (bangIdx > 0) {
+    s = s.substring(0, bangIdx);
+  }
+  if (s.startsWith('//')) {
+    return 'https:$s';
+  }
+  if (s.startsWith('http://')) {
+    return 'https://${s.substring(7)}';
+  }
+  if (s.startsWith('https://')) {
+    return s;
+  }
+  if (s.startsWith('/')) {
+    return 'https://imagev2.xmcdn.com$s';
+  }
+  return 'https://imagev2.xmcdn.com/$s';
+}
+
+String? resizePlatformImage(
+  String? raw,
+  int size, {
+  MusicPlatformId platform = MusicPlatformId.netease,
+}) {
+  if (platform == MusicPlatformId.ximalaya ||
+      (raw != null &&
+          (raw.contains('xmcdn.com') ||
+              raw.startsWith('storages/') ||
+              raw.startsWith('group')))) {
+    return normalizeXimalayaImage(raw);
+  }
+  return resizeNeteaseImage(raw, size);
+}
+
 String? resizeNeteaseImage(String? raw, int size) {
+  if (raw != null &&
+      (raw.contains('xmcdn.com') ||
+          raw.startsWith('//') ||
+          raw.startsWith('storages/') ||
+          raw.startsWith('group'))) {
+    return normalizeXimalayaImage(raw);
+  }
   final https = _httpsOrNull(raw);
   if (https == null) return null;
   if (https.contains('126.net') && !https.contains('param=')) {

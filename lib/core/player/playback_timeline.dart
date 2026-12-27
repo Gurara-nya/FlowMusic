@@ -32,9 +32,11 @@ class PlaybackTimeline extends ChangeNotifier implements ValueListenable<int> {
   bool _playing = false;
   bool _stalled = false;
   int _presented = 0;
+  double _rate = 1.0;
 
   /// Changes on a track boundary, not when switching quality or seeking.
   int get epoch => _epoch;
+  double get rate => _rate;
   int get durationMs => _length ~/ 1000;
   @override
   int get value => _presented ~/ 1000;
@@ -45,9 +47,12 @@ class PlaybackTimeline extends ChangeNotifier implements ValueListenable<int> {
 
   int _estimate(int now) {
     if (!_playing || _stalled) return _bound(_anchor);
-    final elapsed = (now - _at).clamp(0, _horizon);
-    final correction = _drift * math.min(elapsed, _settling) ~/ _settling;
-    return _bound(_anchor + elapsed + correction);
+    final wallElapsed = (now - _at).clamp(0, _horizon);
+    final mediaElapsed = _rate == 1.0
+        ? wallElapsed
+        : (wallElapsed * _rate).round();
+    final correction = _drift * math.min(wallElapsed, _settling) ~/ _settling;
+    return _bound(_anchor + mediaElapsed + correction);
   }
 
   /// Called at display refresh, never from a build method or a platform query.
@@ -101,6 +106,17 @@ class PlaybackTimeline extends ChangeNotifier implements ValueListenable<int> {
     _playing = playing;
     _drift = 0;
     _stalled = false;
+    _publish(now);
+  }
+
+  void setRate(double rate) {
+    final clamped = rate.clamp(0.5, 3.0);
+    if ((_rate - clamped).abs() < 0.001) return;
+    final now = _now();
+    _anchor = _estimate(now);
+    _at = now;
+    _rate = clamped;
+    _drift = 0;
     _publish(now);
   }
 

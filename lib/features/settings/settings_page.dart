@@ -6,11 +6,9 @@ import '../../app/messages.dart';
 import '../../core/models/music_models.dart';
 import '../../core/settings/app_settings.dart';
 import '../../core/update/update_controller.dart';
-import '../../core/spoken/session.dart';
 import '../../ui/ui.dart';
 import '../explore/explore_page.dart';
 import '../library/login_sheet.dart';
-import '../library/ximalaya_web.dart';
 import 'update_card.dart';
 
 const _styleNames = {
@@ -176,11 +174,44 @@ class SettingsPage extends ConsumerWidget {
               ),
               ListItem(
                 leading: const GlyphIcon(MusicGlyphs.volume),
-                title: const Text('喜马拉雅'),
-                subtitle: Text(
-                  '${ref.watch(spokenSessionProvider).title} · 订阅与收听',
+                title: Text(
+                  settings.ximalayaAccountProfile?.nickname ?? '连接喜马拉雅账号',
                 ),
-                onTap: () => XimalayaWeb.show(context),
+                subtitle: Text(
+                  settings.isXimalayaLoggedIn
+                      ? '已加密直连 · 点击退出'
+                      : '扫码或 Cookie 同步订阅与收听进度',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () {
+                  if (settings.isXimalayaLoggedIn) {
+                    notifier.logoutXimalaya();
+                    showFlowBanner('已退出喜马拉雅账号');
+                  } else {
+                    XimalayaLoginSheet.show(context);
+                  }
+                },
+              ),
+              ListItem<String>.input(
+                leading: const GlyphIcon(AppGlyphs.sliders),
+                title: const Text('喜马拉雅兜底 API 地址'),
+                subtitle: Text(
+                  settings.ximalayaCustomApiBaseUrl.isEmpty
+                      ? '留空默认纯内置直连'
+                      : settings.ximalayaCustomApiBaseUrl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                dialogTitle: '喜马拉雅兜底 API 地址',
+                hintText: '留空即纯内置直连，或填入自定义代理地址',
+                value: settings.ximalayaCustomApiBaseUrl,
+                resetValue: '',
+                onChanged: (val) {
+                  if (val != null) {
+                    notifier.setXimalayaCustomApiBaseUrl(val);
+                  }
+                },
               ),
               ListItem<AudioQualityLevel>.options(
                 leading: const GlyphIcon(MusicGlyphs.musicNote),

@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+export 'package:prism_ui/prism_ui.dart' show BannerLevel;
+
 /// Displays an optical liquid-glass banner message at the top of the screen.
 void showFlowBanner(
   String text, {

@@ -171,7 +171,9 @@ class PlaylistZoomCard extends StatelessWidget {
         initialSubtitle: playlist.subtitle,
         initialDescription: playlist.description,
         initialCoverUrl: playlist.coverUrl,
-        playlistId: playlist.id,
+        playlistId: playlist.isAlbum ? null : playlist.id,
+        albumId: playlist.isAlbum ? playlist.id : null,
+        platform: playlist.platform,
       ),
       cardBuilder: (context, open) => cardBody(open),
     );
@@ -212,7 +214,12 @@ class _PlaylistPlayButtonState extends ConsumerState<_PlaylistPlayButton> {
     setState(() => _busy = true);
     try {
       final controller = ref.read(playerControllerProvider.notifier);
-      await playShelfPlaylist(context, controller, widget.playlist.id);
+      await playShelfPlaylist(
+        context,
+        controller,
+        widget.playlist.id,
+        platform: widget.playlist.platform,
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -263,9 +270,10 @@ class _PlaylistPlayButtonState extends ConsumerState<_PlaylistPlayButton> {
 Future<void> playShelfPlaylist(
   BuildContext context,
   PlayerController controller,
-  int id,
-) async {
-  final message = await controller.playPlaylist(id);
+  int id, {
+  MusicPlatformId platform = MusicPlatformId.netease,
+}) async {
+  final message = await controller.playPlaylist(id, platform: platform);
   if (message != null && context.mounted) {
     BannerHost.maybeOf(context)?.show(message, level: BannerLevel.warning);
   }
@@ -329,7 +337,9 @@ class PlaylistShelf extends StatelessWidget {
                               ),
                             )
                           : PlaylistZoomCard(
-                              key: ValueKey(items[index].id),
+                              key: ValueKey(
+                                (items[index].platform, items[index].id),
+                              ),
                               playlist: items[index],
                               compact: true,
                               width: side,
@@ -401,7 +411,7 @@ class PlaylistGrid extends StatelessWidget {
           children: [
             for (final item in items)
               PlaylistZoomCard(
-                key: ValueKey(item.id),
+                key: ValueKey((item.platform, item.id)),
                 playlist: item,
                 width: side,
               ),

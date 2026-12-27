@@ -7,6 +7,7 @@ import 'package:flowmusic/core/models/lyric_models.dart';
 import 'package:flowmusic/core/models/music_models.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
 import 'package:flowmusic/core/providers/netease_client.dart';
+import 'package:flowmusic/core/providers/ximalaya_client.dart';
 import 'package:flowmusic/core/settings/app_settings.dart';
 import 'package:flowmusic/core/update/release_feed.dart';
 import 'package:flutter/foundation.dart';
@@ -142,6 +143,314 @@ const sampleToplists = <PlaylistSummary>[
     isChart: true,
   ),
 ];
+
+const sampleSpokenTracks = <Track>[
+  Track(
+    id: 8001,
+    name: '第一章 科学边界',
+    artists: [ArtistRef(id: 81, name: '有声剧场')],
+    album: AlbumRef(
+      id: 9001,
+      name: '深空纪元有声剧',
+      platform: MusicPlatformId.ximalaya,
+    ),
+    durationMs: 1860000,
+    platform: MusicPlatformId.ximalaya,
+    orderNo: 1,
+    intro: '<p>第一集节目简介：探索深空信号。</p><p>适合夜间收听。</p>',
+  ),
+  Track(
+    id: 8002,
+    name: '第二章 射手与农场主',
+    artists: [ArtistRef(id: 81, name: '有声剧场')],
+    album: AlbumRef(
+      id: 9001,
+      name: '深空纪元有声剧',
+      platform: MusicPlatformId.ximalaya,
+    ),
+    durationMs: 2140000,
+    platform: MusicPlatformId.ximalaya,
+    orderNo: 2,
+    intro: '第二集节目简介：物理学前沿假说。',
+  ),
+  Track(
+    id: 8003,
+    name: '第三章 宇宙闪烁（VIP）',
+    artists: [ArtistRef(id: 81, name: '有声剧场')],
+    album: AlbumRef(
+      id: 9001,
+      name: '深空纪元有声剧',
+      platform: MusicPlatformId.ximalaya,
+    ),
+    durationMs: 2400000,
+    platform: MusicPlatformId.ximalaya,
+    orderNo: 3,
+    isPaid: true,
+    isFree: false,
+    isVipFree: true,
+    isAuthorized: false,
+  ),
+];
+
+const sampleSpokenAlbums = <PlaylistSummary>[
+  PlaylistSummary(
+    id: 9001,
+    name: '深空纪元有声剧',
+    trackCount: 75,
+    playCount: 9500000,
+    creatorName: '有声剧场',
+    description: '多人精品科幻有声剧。',
+    isAlbum: true,
+    platform: MusicPlatformId.ximalaya,
+  ),
+  PlaylistSummary(
+    id: 9002,
+    name: '晚间历史漫谈',
+    trackCount: 42,
+    playCount: 4100000,
+    creatorName: '文史电台',
+    description: '轻松聊透历史脉络。',
+    isAlbum: true,
+    platform: MusicPlatformId.ximalaya,
+  ),
+];
+
+/// Deterministic offline Ximalaya provider for widget and JumpWatch tests.
+class FakeXimalayaClient extends XimalayaClient {
+  FakeXimalayaClient({super.initialCookie});
+
+  /// 1x1 transparent PNG for deterministic offline QR sheet tests.
+  static final Uint8List tinyPng = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0eQAAAAASUVORK5CYII=',
+  );
+
+  bool lockVipTracks = true;
+  final Set<int> cloudSubscribedIds = {9002};
+
+  @override
+  Future<XimalayaQrTicket> createQrLoginTicket() async =>
+      XimalayaQrTicket(qrId: 'test-qr-id', pngBytes: tinyPng);
+
+  @override
+  Future<XimalayaQrPollResult> pollQrLoginStatus(String qrId) async =>
+      const XimalayaQrPollResult(code: 32000, message: '等待扫码');
+
+  @override
+  Future<XimalayaAccountProfile?> fetchCurrentAccount() async {
+    if (!hasLoginCookie) return null;
+    return const XimalayaAccountProfile(
+      uid: 7788,
+      nickname: '流光听书人',
+      isVip: true,
+    );
+  }
+
+  @override
+  Future<List<PlaylistSummary>> fetchSubscribedAlbums({
+    int page = 1,
+    int pageSize = 48,
+  }) async => sampleSpokenAlbums
+      .where((a) => cloudSubscribedIds.contains(a.id))
+      .toList();
+
+  @override
+  Future<bool> setAlbumSubscription(
+    int albumId, {
+    required bool subscribe,
+  }) async {
+    if (!hasLoginCookie) return false;
+    if (subscribe) {
+      cloudSubscribedIds.add(albumId);
+    } else {
+      cloudSubscribedIds.remove(albumId);
+    }
+    return true;
+  }
+
+  @override
+  Future<List<XimalayaCloudHistoryEntry>> fetchCloudPlayHistory() async =>
+      const [];
+
+  @override
+  Future<bool> reportCloudPlayProgress({
+    required int trackId,
+    required int albumId,
+    required int breakSecond,
+    required int durationSeconds,
+    required int playedSeconds,
+    required int startedAtMs,
+  }) async => true;
+
+  @override
+  Future<List<PlaylistSummary>> fetchRecommendedPlaylists({
+    int limit = 18,
+  }) async => sampleSpokenAlbums.take(limit).toList();
+
+  @override
+  Future<List<Track>> fetchRecommendedSongs({int limit = 24}) async =>
+      sampleSpokenTracks.take(limit).toList();
+
+  @override
+  Future<List<Track>> fetchDailyRecommendedSongs() async => sampleSpokenTracks;
+
+  @override
+  Future<List<PlaylistSummary>> fetchToplists() async => [
+    for (final a in sampleSpokenAlbums)
+      PlaylistSummary(
+        id: a.id + 500,
+        name: '${a.name} · 飙升榜',
+        trackCount: a.trackCount,
+        creatorName: a.creatorName,
+        isChart: true,
+        isAlbum: true,
+        platform: MusicPlatformId.ximalaya,
+      ),
+  ];
+
+  @override
+  Future<List<String>> fetchHotSearchKeywords() async => const [
+    '深空纪元',
+    '历史漫谈',
+    '科幻有声书',
+    '相声精选',
+  ];
+
+  @override
+  Future<List<PlaylistSummary>> fetchCategoryPlaylists({
+    String category = '全部',
+    int limit = 24,
+    int offset = 0,
+  }) async => sampleSpokenAlbums;
+
+  @override
+  Future<SearchResultBundle> search(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+  }) async => SearchResultBundle(
+    playlists: sampleSpokenAlbums,
+    tracks: sampleSpokenTracks,
+    albums: [
+      for (final a in sampleSpokenAlbums)
+        AlbumRef(
+          id: a.id,
+          name: a.name,
+          artistName: a.creatorName,
+          size: a.trackCount,
+          platform: MusicPlatformId.ximalaya,
+        ),
+    ],
+  );
+
+  @override
+  Future<CollectionDetailData> fetchAlbumPage(
+    int albumId, {
+    int page = 1,
+    int pageSize = 30,
+    bool ascending = true,
+  }) async {
+    const total = 75;
+    final startIdx = (page - 1) * pageSize;
+    final count = (total - startIdx).clamp(0, pageSize);
+    final tracks = <Track>[
+      for (var i = 0; i < count; i++)
+        () {
+          final order = ascending
+              ? (startIdx + i + 1)
+              : (total - (startIdx + i));
+          final vip = order > 20;
+          return Track(
+            id: albumId * 1000 + order,
+            name: '第 $order 集 · 星海航程',
+            artists: const [ArtistRef(id: 81, name: '有声剧场')],
+            album: AlbumRef(
+              id: albumId,
+              name: '深空纪元有声剧',
+              platform: MusicPlatformId.ximalaya,
+            ),
+            durationMs: 1800000,
+            platform: MusicPlatformId.ximalaya,
+            orderNo: order,
+            isPaid: vip,
+            isFree: !vip,
+            isVipFree: vip,
+            isAuthorized: !vip || hasLoginCookie,
+            intro: '第 $order 集纯文本简介：浩瀚星海中的电波纪事。',
+          );
+        }(),
+    ];
+    return CollectionDetailData(
+      id: albumId,
+      title: '深空纪元有声剧',
+      subtitle: '有声剧场 · 共 $total 集',
+      description: '多人精品科幻有声剧。',
+      tracks: tracks,
+      isAlbum: true,
+      platform: MusicPlatformId.ximalaya,
+      totalTrackCount: total,
+      pageNum: page,
+      pageSize: pageSize,
+      ascending: ascending,
+      isSubscribed: hasLoginCookie ? cloudSubscribedIds.contains(albumId) : null,
+    );
+  }
+
+  @override
+  Future<SongStreamInfo?> resolveStream(
+    Track track, {
+    required AudioQualityLevel preferredQuality,
+  }) async {
+    if (lockVipTracks &&
+        track.isPaid &&
+        !track.isFree &&
+        !hasLoginCookie) {
+      return SongStreamInfo(
+        url: '',
+        quality: preferredQuality,
+        isLocked: true,
+        lockReason: '该分集为 VIP/付费内容，请先登录喜马拉雅账号',
+      );
+    }
+    final badge = switch (preferredQuality) {
+      AudioQualityLevel.standard => '标准 32k',
+      AudioQualityLevel.higher => '较高 64k',
+      _ => '高清 128k',
+    };
+    return SongStreamInfo(
+      url: 'https://stream.flowmusic.invalid/xm/${track.id}.m4a',
+      quality: switch (preferredQuality) {
+        AudioQualityLevel.standard => AudioQualityLevel.standard,
+        AudioQualityLevel.higher => AudioQualityLevel.higher,
+        _ => AudioQualityLevel.exhigh,
+      },
+      bitrate: 128000,
+      format: 'm4a',
+      customBadge: badge,
+    );
+  }
+
+  @override
+  Future<ParsedLyrics> fetchLyrics(
+    Track track, {
+    bool preferAmllTtml = true,
+  }) async => LyricsParser.parsePlainIntro(
+    track.intro ?? '本期节目纯文本简介：探索深空电波与人文故事。',
+  );
+
+  @override
+  Future<List<SongComment>> fetchHotComments(
+    int songId, {
+    int limit = 25,
+  }) async => const [
+    SongComment(
+      id: 91,
+      content: '演播太有代入感了，原生播放器丝滑无缝！',
+      userName: '星空听友',
+      likedCount: 256,
+      timeText: '2026-12-27',
+    ),
+  ];
+}
 
 /// Deterministic in-memory NetEase provider so widget & JumpWatch tests exercise
 /// rich UI states without real HTTP sockets or network images.
@@ -282,6 +591,8 @@ class FlowTestApp {
     TargetPlatform platform = TargetPlatform.windows,
     bool withInitialTrack = true,
     NeteaseClient? client,
+    XimalayaClient? ximalayaClient,
+    Map<String, Object>? extraPrefs,
     ReleaseFeed? updates,
   }) async {
     debugDefaultTargetPlatformOverride = platform;
@@ -295,6 +606,7 @@ class FlowTestApp {
         'flow_local_recent_tracks_v1': jsonEncode([
           for (final t in sampleTracks.take(3)) t.toJson(),
         ]),
+      ...?extraPrefs,
     });
     final prefs = await SharedPreferences.getInstance();
 
@@ -303,6 +615,9 @@ class FlowTestApp {
         sharedPreferencesProvider.overrideWithValue(prefs),
         if (updates != null) releaseFeedProvider.overrideWithValue(updates),
         neteaseClientProvider.overrideWithValue(client ?? FakeNeteaseClient()),
+        ximalayaClientProvider.overrideWithValue(
+          ximalayaClient ?? FakeXimalayaClient(),
+        ),
         audioEngineEnabledProvider.overrideWithValue(false),
       ],
     );

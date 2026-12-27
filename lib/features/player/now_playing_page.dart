@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 
 import '../../app/theme.dart';
+import '../../core/models/lyric_models.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
@@ -17,6 +18,7 @@ import '../../ui/ui.dart';
 import '../../widgets/plate.dart';
 import '../../widgets/track_menu.dart';
 import '../explore/explore_page.dart';
+import '../library/login_sheet.dart';
 import 'karaoke_lyrics_view.dart';
 import 'player_layout.dart';
 
@@ -163,15 +165,16 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
           playback: playback,
           controller: controller,
         );
+        final modeItems = playback.isSpokenTrack ? _spokenModes : _modes;
         final modeBar = _PlaybackNavigation(
           selectedIndex: _showPanel ? _panel + 1 : 0,
-          items: _modes,
+          items: modeItems,
           onSelect: _select,
         );
         final wideModes = _PlaybackNavigation(
           compact: true,
           selectedIndex: _panel,
-          items: _modes.sublist(1),
+          items: modeItems.sublist(1),
           onSelect: (v) => _select(v + 1),
         );
         final controls = _transport(playback, controller);
@@ -284,14 +287,25 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
                                       if (layout.error.height > 0)
                                         _place(
                                           layout.error,
-                                          SingleChildScrollView(
-                                            child: Text(
-                                              _lastError,
-                                              textAlign: TextAlign.center,
-                                              style: const TextStyle(
-                                                color: Color(0xffffb4ab),
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
+                                          GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap:
+                                                playback.requiresXimalayaLogin
+                                                ? () => XimalayaLoginSheet.show(
+                                                    context,
+                                                  )
+                                                : null,
+                                            child: SingleChildScrollView(
+                                              child: Text(
+                                                playback.requiresXimalayaLogin
+                                                    ? '$_lastError · 点此登录'
+                                                    : _lastError,
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(
+                                                  color: Color(0xffffb4ab),
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -554,6 +568,13 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
     (MusicGlyphs.queue, '队列'),
   ];
 
+  static const _spokenModes = [
+    (MusicGlyphs.album, '封面'),
+    (MusicGlyphs.lyrics, '简介'),
+    (MusicGlyphs.comments, '热评'),
+    (MusicGlyphs.queue, '队列'),
+  ];
+
   Widget _place(
     Rect bounds,
     Widget child, {
@@ -599,25 +620,35 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
     Color primary = const Color(0xffe1e7ee),
     Color onPrimary = const Color(0xff22252b),
   }) {
+    final spoken = playback.isSpokenTrack;
     final single = playback.repeatMode == PlaybackRepeatMode.repeatOne;
     final shuffled = playback.repeatMode == PlaybackRepeatMode.shuffle;
     final dock = DockLayout(widget.dock);
     return [
-      _TransportGlowIcon(
-        glyph: MusicGlyphs.shuffle,
-        size: 23,
-        boxSize: 42,
-        alpha: .85,
-        active: shuffled,
-        tooltip: shuffled ? '关闭随机播放' : '随机播放',
-        onPressed: controller.toggleShuffle,
-      ),
+      spoken
+          ? _SpokenSeekButton(
+              key: const ValueKey('spoken-minus15'),
+              label: '−15',
+              tooltip: '快退 15 秒',
+              ink: ink,
+              onPressed: () =>
+                  controller.seekRelative(const Duration(seconds: -15)),
+            )
+          : _TransportGlowIcon(
+              glyph: MusicGlyphs.shuffle,
+              size: 23,
+              boxSize: 42,
+              alpha: .85,
+              active: shuffled,
+              tooltip: shuffled ? '关闭随机播放' : '随机播放',
+              onPressed: controller.toggleShuffle,
+            ),
       _TransportGlowIcon(
         glyph: MusicGlyphs.skipPrevious,
         size: 28,
         boxSize: 48,
         ink: ink,
-        tooltip: '上一首',
+        tooltip: spoken ? '上一集' : '上一首',
         onPressed: controller.previous,
       ),
       ValueListenableBuilder<double>(
@@ -643,18 +674,27 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
         size: 28,
         boxSize: 48,
         ink: ink,
-        tooltip: '下一首',
+        tooltip: spoken ? '下一集' : '下一首',
         onPressed: controller.next,
       ),
-      _TransportGlowIcon(
-        glyph: single ? MusicGlyphs.repeatOne : MusicGlyphs.repeat,
-        size: 23,
-        boxSize: 42,
-        alpha: .85,
-        active: single,
-        tooltip: single ? '恢复列表循环' : '单曲循环',
-        onPressed: controller.toggleRepeatOne,
-      ),
+      spoken
+          ? _SpokenSeekButton(
+              key: const ValueKey('spoken-plus15'),
+              label: '+15',
+              tooltip: '快进 15 秒',
+              ink: ink,
+              onPressed: () =>
+                  controller.seekRelative(const Duration(seconds: 15)),
+            )
+          : _TransportGlowIcon(
+              glyph: single ? MusicGlyphs.repeatOne : MusicGlyphs.repeat,
+              size: 23,
+              boxSize: 42,
+              alpha: .85,
+              active: single,
+              tooltip: single ? '恢复列表循环' : '单曲循环',
+              onPressed: controller.toggleRepeatOne,
+            ),
     ];
   }
 }
@@ -721,7 +761,10 @@ class _PanelContent extends StatelessWidget {
     pageBuilder: (context, index, active) => TickerMode(
       enabled: active,
       child: switch (index) {
-        0 => KaraokeLyricsView(compactAlignment: !wide || height < 480),
+        0 =>
+          playback.isSpokenTrack
+              ? _PlainIntroPane(playback: playback)
+              : KaraokeLyricsView(compactAlignment: !wide || height < 480),
         1 => _CommentsPane(playback: playback),
         _ => _QueuePane(playback: playback, controller: controller),
       },

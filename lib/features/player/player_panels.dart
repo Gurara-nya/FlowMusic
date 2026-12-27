@@ -1,5 +1,118 @@
 part of 'now_playing_page.dart';
 
+class _PlainIntroPane extends ConsumerWidget {
+  const _PlainIntroPane({required this.playback});
+
+  final PlaybackState playback;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final (lyrics, loading) = ref.watch(
+      playerControllerProvider.select((s) => (s.lyrics, s.isLoadingLyrics)),
+    );
+    return SpringSwap(
+      resizes: false,
+      fadeThrough: true,
+      child: _body(context, lyrics, loading),
+    );
+  }
+
+  Widget _body(BuildContext context, ParsedLyrics lyrics, bool loading) {
+    if (loading && lyrics.isEmpty) {
+      return const Center(
+        key: ValueKey('intro-loading'),
+        child: ActivityIndicator(size: 24, color: Color(0xCCFFFFFF)),
+      );
+    }
+    final track = playback.currentTrack;
+    final paragraphs = [
+      for (final line in lyrics.lines)
+        if (line.text.trim().isNotEmpty) line.text.trim(),
+    ];
+    if (paragraphs.isEmpty) {
+      return Center(
+        key: const ValueKey('intro-empty'),
+        child: Text(
+          track?.album.name.isNotEmpty == true
+              ? '${track!.album.name}\n暂无单集文字简介'
+              : '暂无单集文字简介',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: Color(0xB2FFFFFF),
+            fontSize: 15,
+            height: 1.6,
+          ),
+        ),
+      );
+    }
+
+    return _PlayerList(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            FlowGeometry.edge,
+            16,
+            FlowGeometry.edge,
+            36,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: DecoratedBox(
+              decoration: const ShapeDecoration(
+                color: Color(0x18FFFFFF),
+                shape: RoundedSuperellipseBorder(
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(FlowRadius.card),
+                  ),
+                  side: BorderSide(color: Color(0x1EFFFFFF)),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (track != null) ...[
+                      Text(
+                        track.name,
+                        style: const TextStyle(
+                          color: Color(0xFFFFFFFF),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${track.artistNames} · ${track.album.name}',
+                        style: const TextStyle(
+                          color: Color(0x9EFFFFFF),
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+                    for (var i = 0; i < paragraphs.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 10),
+                      Text(
+                        paragraphs[i],
+                        style: const TextStyle(
+                          color: Color(0xEBFFFFFF),
+                          fontSize: 14.5,
+                          height: 1.6,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _CommentsPane extends StatelessWidget {
   const _CommentsPane({required this.playback});
 

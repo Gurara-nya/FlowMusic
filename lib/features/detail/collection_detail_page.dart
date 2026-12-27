@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -8,13 +9,16 @@ import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 import '../../app/routes.dart';
 import '../../core/library/saved_collections.dart';
 import '../../core/models/music_models.dart';
+import '../../core/player/listening_progress.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
 import '../../design_system/artwork_palette.dart';
 import '../../ui/ui.dart';
 import '../../widgets/track_menu.dart';
+import '../library/library_page.dart';
 
-/// Cover-tinted collection with in-place track search and pull-down return.
+/// Cover-tinted collection with in-place track search, ascending/descending
+/// episode pagination for large spoken albums, and pull-down return.
 class CollectionDetailPage extends ConsumerStatefulWidget {
   const CollectionDetailPage({
     super.key,
@@ -25,6 +29,7 @@ class CollectionDetailPage extends ConsumerStatefulWidget {
     this.playlistId,
     this.albumId,
     this.preloadedDetail,
+    this.platform,
   });
 
   final String initialTitle;
@@ -34,6 +39,7 @@ class CollectionDetailPage extends ConsumerStatefulWidget {
   final int? playlistId;
   final int? albumId;
   final CollectionDetailData? preloadedDetail;
+  final MusicPlatformId? platform;
 
   static Future<void> openAlbum(BuildContext context, AlbumRef album) {
     return pushFlowPage<void>(
@@ -42,6 +48,7 @@ class CollectionDetailPage extends ConsumerStatefulWidget {
         initialTitle: album.name,
         initialCoverUrl: album.coverUrl,
         albumId: album.id,
+        platform: album.platform,
       ),
     );
   }
@@ -56,6 +63,7 @@ class CollectionDetailPage extends ConsumerStatefulWidget {
         initialTitle: detail.title,
         initialCoverUrl: detail.coverUrl,
         preloadedDetail: detail,
+        platform: detail.platform,
       ),
     );
   }
@@ -66,8 +74,14 @@ class CollectionDetailPage extends ConsumerStatefulWidget {
 }
 
 class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
+  static const int _xmPageSize = 30;
+
   CollectionDetailData? _detail;
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _ascending = true;
+  int _activeRangeStartPage = 1;
+  int _nextAppendPage = 2;
   int _request = 0;
   String? _error;
   ArtworkColors _palette = ArtworkColors.fallback;
@@ -76,27 +90,59 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
   final _tracks = PullDownController();
   final _information = PullDownController();
 
+  MusicPlatformId get _platform =>
+      widget.platform ??
+      widget.preloadedDetail?.platform ??
+      ref.read(browsePlatformProvider);
+
+  bool get _isXimalayaRemote =>
+      _platform == MusicPlatformId.ximalaya && widget.preloadedDetail == null;
+
+  int get _remoteId => widget.albumId ?? widget.playlistId ?? 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _tracks.addListener(_onTracksScroll);
+    _loadData();
+  }
+
   @override
   void dispose() {
+    _tracks.removeListener(_onTracksScroll);
     _tracks.dispose();
     _information.dispose();
     super.dispose();
+  }
+
+  void _onTracksScroll() {
+    if (!_isXimalayaRemote ||
+        _loading ||
+        _loadingMore ||
+        _filterQuery.isNotEmpty) {
+      return;
+    }
+    final detail = _detail;
+    if (detail == null) return;
+    final totalPages = (detail.effectiveTotalCount / _xmPageSize).ceil();
+    if (_nextAppendPage > totalPages) return;
+    if (!_tracks.hasClients) return;
+    final pos = _tracks.position;
+    if (pos.hasContentDimensions &&
+        pos.pixels >= pos.maxScrollExtent - 320 &&
+        pos.maxScrollExtent > 0) {
+      unawaited(_appendNextPage());
+    }
   }
 
   // The list endpoint and the detail endpoint may use different CDN hosts.
   // Anchor the entire route, its color and the return flight to the image the
   // user actually pressed. A late metadata response mustn't replace it.
   String? get _sleeve =>
-      resizeNeteaseImage(widget.initialCoverUrl, 512) ??
+      resizePlatformImage(widget.initialCoverUrl, 512, platform: _platform) ??
       _detail?.resizedCover(512);
 
-  @override
-  void initState() {
-    super.initState();
-    _loadData();
-  }
-
-  Future<void> _loadData() async {
+  Future<void> _loadData({int startPage = 1, bool? ascending}) async {
     final request = ++_request;
     if (widget.preloadedDetail != null) {
       _detail = widget.preloadedDetail;
@@ -105,16 +151,31 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
       return;
     }
 
+    final asc = ascending ?? _ascending;
     setState(() {
       _loading = true;
+      _loadingMore = false;
+      _ascending = asc;
+      _activeRangeStartPage = startPage;
+      _nextAppendPage = startPage + 1;
       _error = null;
     });
 
     try {
-      final client = ref.read(neteaseClientProvider);
-      final loaded = widget.albumId != null
-          ? await client.fetchAlbumDetail(widget.albumId!)
-          : await client.fetchPlaylistDetail(widget.playlistId!);
+      final provider = ref.read(musicProviderByIdProvider(_platform));
+      final CollectionDetailData loaded;
+      if (_platform == MusicPlatformId.ximalaya) {
+        loaded = await provider.fetchAlbumPage(
+          _remoteId,
+          page: startPage,
+          pageSize: _xmPageSize,
+          ascending: asc,
+        );
+      } else {
+        loaded = widget.albumId != null
+            ? await provider.fetchAlbumDetail(widget.albumId!)
+            : await provider.fetchPlaylistDetail(widget.playlistId!);
+      }
       if (!mounted || request != _request) return;
       setState(() {
         _detail = loaded;
@@ -124,14 +185,136 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     } catch (e) {
       if (!mounted || request != _request) return;
       if (_detail != null) {
-        BannerHost.maybeOf(context)
-            ?.show('刷新失败，已保留当前曲目', level: BannerLevel.warning);
+        BannerHost.maybeOf(
+          context,
+        )?.show('刷新失败，已保留当前曲目', level: BannerLevel.warning);
       }
       setState(() {
         _error = e.toString();
         _loading = false;
       });
     }
+  }
+
+  Future<void> _appendNextPage() async {
+    final current = _detail;
+    if (!_isXimalayaRemote ||
+        current == null ||
+        _loading ||
+        _loadingMore) {
+      return;
+    }
+    final totalPages = (current.effectiveTotalCount / _xmPageSize).ceil();
+    if (_nextAppendPage > totalPages) return;
+
+    final request = _request;
+    final pageToLoad = _nextAppendPage;
+    setState(() => _loadingMore = true);
+    try {
+      final provider = ref.read(musicProviderByIdProvider(_platform));
+      final nextData = await provider.fetchAlbumPage(
+        _remoteId,
+        page: pageToLoad,
+        pageSize: _xmPageSize,
+        ascending: _ascending,
+      );
+      if (!mounted || request != _request) return;
+      final seen = current.tracks.toSet();
+      final merged = <Track>[
+        ...current.tracks,
+        for (final t in nextData.tracks)
+          if (seen.add(t)) t,
+      ];
+      setState(() {
+        _detail = current.copyWith(
+          tracks: List<Track>.unmodifiable(merged),
+          totalTrackCount: math.max(
+            current.effectiveTotalCount,
+            nextData.effectiveTotalCount,
+          ),
+        );
+        _nextAppendPage = pageToLoad + 1;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted && request == _request) {
+        setState(() => _loadingMore = false);
+      }
+    }
+  }
+
+  AlbumQueueContinuation? _continuationFor(CollectionDetailData detail) {
+    if (!_isXimalayaRemote) return null;
+    final totalPages = (detail.effectiveTotalCount / _xmPageSize).ceil();
+    if (_nextAppendPage > totalPages) return null;
+    return (
+      albumId: detail.id,
+      totalCount: detail.effectiveTotalCount,
+      nextPage: _nextAppendPage,
+      pageSize: _xmPageSize,
+      ascending: _ascending,
+    );
+  }
+
+  Future<void> _resumeAlbum(
+    CollectionDetailData detail,
+    AlbumResumeRecord resume,
+    PlayerController controller,
+  ) async {
+    final existingIdx = detail.tracks.indexWhere((t) => t.id == resume.trackId);
+    if (existingIdx >= 0) {
+      await controller.playQueue(
+        detail.tracks,
+        initialIndex: existingIdx,
+        initialPosition: Duration(milliseconds: resume.positionMs),
+        albumContinuation: _continuationFor(detail),
+      );
+      return;
+    }
+
+    // If the resumed episode lies on another page (via orderNo), jump directly to that page!
+    if (resume.orderNo != null &&
+        resume.orderNo! > 0 &&
+        detail.effectiveTotalCount > 0) {
+      final indexZeroBased = _ascending
+          ? (resume.orderNo! - 1)
+          : (detail.effectiveTotalCount - resume.orderNo!);
+      final targetPage =
+          (indexZeroBased.clamp(0, detail.effectiveTotalCount - 1) ~/
+              _xmPageSize) +
+          1;
+      await _loadData(startPage: targetPage, ascending: _ascending);
+      final refreshed = _detail;
+      if (!mounted || refreshed == null) return;
+      final idx = refreshed.tracks.indexWhere((t) => t.id == resume.trackId);
+      if (idx >= 0) {
+        await controller.playQueue(
+          refreshed.tracks,
+          initialIndex: idx,
+          initialPosition: Duration(milliseconds: resume.positionMs),
+          albumContinuation: _continuationFor(refreshed),
+        );
+        return;
+      }
+    }
+
+    // Fallback: play a direct Track reference immediately at the saved offset.
+    await controller.playQueue([
+      Track(
+        id: resume.trackId,
+        name: resume.trackTitle.isEmpty ? detail.title : resume.trackTitle,
+        artists: [ArtistRef(id: 0, name: detail.subtitle.split(' · ').first)],
+        album: AlbumRef(
+          id: detail.id,
+          name: detail.title,
+          coverUrl: detail.coverUrl,
+          platform: MusicPlatformId.ximalaya,
+        ),
+        durationMs: resume.durationMs,
+        platform: MusicPlatformId.ximalaya,
+        orderNo: resume.orderNo,
+      ),
+    ], initialPosition: Duration(milliseconds: resume.positionMs));
   }
 
   Future<void> _refreshCollection() async {
@@ -143,15 +326,16 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
         if (mounted) BannerHost.maybeOf(context)?.show('已更新本机曲目');
       } catch (_) {
         if (mounted) {
-          BannerHost.maybeOf(context)
-              ?.show('刷新失败，已保留当前曲目', level: BannerLevel.warning);
+          BannerHost.maybeOf(
+            context,
+          )?.show('刷新失败，已保留当前曲目', level: BannerLevel.warning);
         }
       } finally {
         if (mounted) setState(() => _loading = false);
       }
       return;
     }
-    await _loadData();
+    await _loadData(startPage: _activeRangeStartPage, ascending: _ascending);
   }
 
   Future<void> _extractPalette(String? coverUrl) async {
@@ -165,16 +349,21 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
   @override
   Widget build(BuildContext context) {
     final mobile = ViewScope.isMobileOf(context);
+    final platform = _platform;
+    final isSpoken = platform == MusicPlatformId.ximalaya;
 
     final playback = ref.watch(libraryPresentationProvider);
+    final progress = isSpoken ? ref.watch(listeningProgressProvider) : null;
     final controller = ref.read(playerControllerProvider.notifier);
     final colorScheme = context.colorScheme;
     final isDark = colorScheme.brightness == Brightness.dark;
 
     final local = widget.preloadedDetail;
     final currentTracks = switch (local?.id) {
-      -1 => playback.likedTracks,
-      -2 => playback.recentTracks,
+      -1 => playback.likedFor(MusicPlatformId.netease),
+      -2 => playback.recentFor(MusicPlatformId.netease),
+      -11 => playback.likedFor(MusicPlatformId.ximalaya),
+      -12 => playback.recentFor(MusicPlatformId.ximalaya),
       _ => null,
     };
     final detail = local == null || currentTracks == null
@@ -182,20 +371,22 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
         : CollectionDetailData(
             id: local.id,
             title: local.title,
-            subtitle: '本机记录 · ${currentTracks.length} 首',
+            subtitle: '本机记录 · ${currentTracks.length} ${isSpoken ? "集" : "首"}',
             coverUrl: currentTracks.firstOrNull?.coverUrl ?? local.coverUrl,
             tracks: currentTracks,
+            platform: platform,
           );
     final displayDetail =
         detail ??
         CollectionDetailData(
-          id: widget.playlistId ?? widget.albumId ?? 0,
+          id: _remoteId,
           title: widget.initialTitle,
-          subtitle: widget.initialSubtitle ?? '正在加载曲目…',
+          subtitle: widget.initialSubtitle ?? (isSpoken ? '正在加载分集…' : '正在加载曲目…'),
           description: widget.initialDescription,
           coverUrl: widget.initialCoverUrl,
           tracks: const [],
-          isAlbum: widget.albumId != null,
+          isAlbum: widget.albumId != null || isSpoken,
+          platform: platform,
         );
     final filteredTracks = detail == null
         ? const <Track>[]
@@ -209,10 +400,13 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                 }).toList());
     final headerPad = context.listInsets.margin;
     final listPad = headerPad;
+    final albumResume = isSpoken && displayDetail.id > 0
+        ? progress?.albumOf(displayDetail.id)
+        : null;
 
     return Scaffold(
       title: displayDetail.title,
-      isLoading: _loading,
+      isLoading: _loading || _loadingMore,
       searchInBar: true,
       searchState: AppBarSearchState(
         onSearch: (q) => setState(() => _filterQuery = q),
@@ -289,6 +483,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                   innerContext,
                   displayDetail,
                   controller,
+                  albumResume: albumResume,
                   mobile: vertical,
                   width: width,
                   artSide: artSide,
@@ -300,12 +495,15 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                           child: Center(child: ActivityIndicator()),
                         ),
                       )
-                    : _songs(
+                    : _buildTracksSection(
+                        innerContext,
                         displayDetail,
                         filteredTracks,
                         playback,
+                        progress,
                         controller,
-                        EdgeInsets.fromLTRB(listPad, 0, listPad, bottomPad),
+                        listPad: listPad,
+                        bottomPad: bottomPad,
                       ),
               ),
             ],
@@ -315,55 +513,198 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     );
   }
 
-  Widget _songs(
+  Widget _buildTracksSection(
+    BuildContext context,
     CollectionDetailData detail,
     List<Track> tracks,
     PlaybackState playback,
-    PlayerController controller,
-    EdgeInsets padding,
-  ) => SliverPadding(
-    padding: padding,
-    sliver: SuperSliverList(
-      extentEstimation: (index, _) => 62.0,
-      delegate: SliverChildBuilderDelegate((context, index) {
-        final track = tracks[index];
-        return SpringBuilder(
-          key: ValueKey((track.id, index)),
-          from: _revealed.add(track.id) ? 0 : 1,
-          value: 1,
-          spring: Springs.fade,
-          builder: (context, opacity, child) =>
-              Opacity(opacity: opacity.clamp(0.0, 1.0), child: child),
-          child: _DetailTrackRow(
-            index: index,
-            track: track,
-            isCurrent: playback.currentTrack?.id == track.id,
-            isLiked: playback.isLiked(track),
-            onLike: () => controller.toggleLike(track),
-            onPlay: () {
-              final position = identical(tracks, detail.tracks)
-                  ? index
-                  : detail.tracks.indexOf(track);
-              if (position >= 0) {
-                controller.selectTrack(detail.tracks, position);
-              }
-            },
+    ListeningProgressState? progress,
+    PlayerController controller, {
+    required double listPad,
+    required double bottomPad,
+  }) {
+    final total = detail.effectiveTotalCount;
+    final totalPages = (total / _xmPageSize).ceil();
+    final canLoadMore =
+        _isXimalayaRemote &&
+        _filterQuery.isEmpty &&
+        _nextAppendPage <= totalPages;
+
+    return SliverMainAxisGroup(
+      slivers: [
+        if (_isXimalayaRemote && total > 0)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(listPad, 0, listPad, 10),
+            sliver: SliverToBoxAdapter(
+              child: _buildEpisodeControls(context, detail),
+            ),
           ),
-        );
-      }, childCount: tracks.length),
-    ),
-  );
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(
+            listPad,
+            0,
+            listPad,
+            canLoadMore ? 12 : bottomPad,
+          ),
+          sliver: SuperSliverList(
+            extentEstimation: (index, _) => 62.0,
+            delegate: SliverChildBuilderDelegate((context, index) {
+              final track = tracks[index];
+              final prog = progress?.trackOf(track.id);
+              return SpringBuilder(
+                key: ValueKey((track.platform, track.id, index)),
+                from: _revealed.add(track.id) ? 0 : 1,
+                value: 1,
+                spring: Springs.fade,
+                builder: (context, opacity, child) =>
+                    Opacity(opacity: opacity.clamp(0.0, 1.0), child: child),
+                child: _DetailTrackRow(
+                  index: index,
+                  track: track,
+                  isCurrent: playback.currentTrack == track,
+                  isLiked: playback.isLiked(track),
+                  progress: prog,
+                  onLike: () => controller.toggleLike(track),
+                  onPlay: () {
+                    final position = identical(tracks, detail.tracks)
+                        ? index
+                        : detail.tracks.indexOf(track);
+                    if (position >= 0) {
+                      controller.selectTrack(
+                        detail.tracks,
+                        position,
+                        albumContinuation: _continuationFor(detail),
+                      );
+                    }
+                  },
+                ),
+              );
+            }, childCount: tracks.length),
+          ),
+        ),
+        if (canLoadMore)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(listPad, 4, listPad, bottomPad),
+            sliver: SliverToBoxAdapter(
+              child: Center(
+                child: _loadingMore
+                    ? const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: ActivityIndicator(),
+                      )
+                    : TonalButton(
+                        size: TonalButtonSize.compact,
+                        label:
+                            '加载更多分集（已显示 ${detail.tracks.length} / $total 集）',
+                        onPressed: _appendNextPage,
+                      ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildEpisodeControls(
+    BuildContext context,
+    CollectionDetailData detail,
+  ) {
+    final cs = context.colorScheme;
+    final total = detail.effectiveTotalCount;
+    // Group range pills by 90 episodes (3 pages of 30) or 30 episodes if <= 240
+    final pagesPerRange = total > 300 ? 3 : 1;
+    final chunkSize = _xmPageSize * pagesPerRange;
+    final chunkCount = (total / chunkSize).ceil();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 10,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '选集 · 共 $total 集',
+                style: AppTextStyle.subheadline.of(context, emphasized: true),
+              ),
+            ),
+            TonalButton(
+              key: const ValueKey('xm-episode-sort'),
+              size: TonalButtonSize.compact,
+              glyph: AppGlyphs.sort,
+              label: _ascending ? '正序' : '倒序',
+              onPressed: _loading
+                  ? null
+                  : () => _loadData(startPage: 1, ascending: !_ascending),
+            ),
+          ],
+        ),
+        if (chunkCount > 1)
+          SizedBox(
+            height: 16 + MediaQuery.textScalerOf(context).scale(18),
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              itemCount: chunkCount,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, idx) {
+                final startPage = idx * pagesPerRange + 1;
+                final selected =
+                    _activeRangeStartPage >= startPage &&
+                    _activeRangeStartPage < startPage + pagesPerRange;
+                final String label;
+                if (_ascending) {
+                  final from = idx * chunkSize + 1;
+                  final to = math.min(total, (idx + 1) * chunkSize);
+                  label = '$from-$to';
+                } else {
+                  final from = total - idx * chunkSize;
+                  final to = math.max(1, total - (idx + 1) * chunkSize + 1);
+                  label = '$from-$to';
+                }
+                return PressSurface(
+                  fill: selected
+                      ? cs.primary
+                      : SurfaceLevel.card.colorOf(cs),
+                  shape: AppShape.full,
+                  onPressed: () =>
+                      _loadData(startPage: startPage, ascending: _ascending),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 13,
+                      vertical: 6,
+                    ),
+                    child: Center(
+                      child: Text(
+                        label,
+                        style: AppTextStyle.caption1
+                            .of(context, emphasized: true)
+                            .copyWith(
+                              color: selected ? cs.onPrimary : cs.onSurface,
+                            ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
 
   Widget _buildHeroHeader(
     BuildContext context,
     CollectionDetailData detail,
     PlayerController controller, {
+    required AlbumResumeRecord? albumResume,
     required bool mobile,
     required double width,
     double? artSide,
   }) {
     final cover = _sleeve;
     final colorScheme = context.colorScheme;
+    final isSpoken = _platform == MusicPlatformId.ximalaya;
     final side =
         artSide ??
         (mobile
@@ -404,29 +745,44 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
       ),
     );
 
-    final remoteId = widget.albumId ?? widget.playlistId;
+    final remoteId = _remoteId;
     final coverBox = Stack(
       clipBehavior: Clip.none,
       children: [
         artwork,
-        if (remoteId != null && remoteId > 0)
+        if (remoteId > 0 && widget.preloadedDetail == null)
           PositionedDirectional(
             end: 8,
             bottom: 8,
             child: _SaveButton(
               item: SavedCollection(
                 id: remoteId,
-                kind: widget.albumId == null
-                    ? CollectionKind.playlist
-                    : CollectionKind.album,
+                kind: (widget.albumId != null || isSpoken)
+                    ? CollectionKind.album
+                    : CollectionKind.playlist,
                 title: detail.title,
                 subtitle: _detail?.subtitle ?? widget.initialSubtitle ?? '',
                 coverUrl: cover,
+                platform: _platform,
               ),
+              cloudSubscribed: _detail?.isSubscribed,
+              onCloudChanged: (subscribed) {
+                if (_detail != null) {
+                  setState(() {
+                    _detail = _detail!.copyWith(isSubscribed: subscribed);
+                  });
+                }
+              },
             ),
           ),
       ],
     );
+
+    final resumeLabel = albumResume == null
+        ? null
+        : (albumResume.orderNo != null
+              ? '继续播放 · 第${albumResume.orderNo}集 ${albumResume.formattedPosition}'
+              : '继续播放 · ${albumResume.formattedPosition}');
 
     final metaColumn = Column(
       crossAxisAlignment: mobile
@@ -464,30 +820,70 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
           spacing: 12,
           runSpacing: 10,
           children: [
-            LiftedPress(
-              child: FilledButton(
-                onPressed: detail.tracks.isEmpty
-                    ? null
-                    : () => controller.playQueue(detail.tracks),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 6,
-                  children: [
-                    GlyphIcon(MusicGlyphs.play, size: 17),
-                    Text('播放全部'),
-                  ],
+            if (albumResume != null) ...[
+              LiftedPress(
+                child: FilledButton(
+                  onPressed: () => _resumeAlbum(detail, albumResume, controller),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 6,
+                    children: [
+                      const GlyphIcon(MusicGlyphs.play, size: 17),
+                      Flexible(
+                        child: Text(
+                          resumeLabel!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            LiftedPress(
-              child: TonalButton(
-                label: '随机播放',
-                glyph: MusicGlyphs.shuffle,
-                onPressed: detail.tracks.isEmpty
-                    ? null
-                    : () => controller.playQueue(detail.tracks, shuffle: true),
+              LiftedPress(
+                child: TonalButton(
+                  label: '从头播放',
+                  glyph: MusicGlyphs.play,
+                  onPressed: detail.tracks.isEmpty
+                      ? null
+                      : () => controller.playQueue(
+                          detail.tracks,
+                          initialPosition: Duration.zero,
+                          albumContinuation: _continuationFor(detail),
+                        ),
+                ),
               ),
-            ),
+            ] else ...[
+              LiftedPress(
+                child: FilledButton(
+                  onPressed: detail.tracks.isEmpty
+                      ? null
+                      : () => controller.playQueue(
+                          detail.tracks,
+                          albumContinuation: _continuationFor(detail),
+                        ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 6,
+                    children: [
+                      const GlyphIcon(MusicGlyphs.play, size: 17),
+                      Text(isSpoken ? '开始收听' : '播放全部'),
+                    ],
+                  ),
+                ),
+              ),
+              if (!isSpoken)
+                LiftedPress(
+                  child: TonalButton(
+                    label: '随机播放',
+                    glyph: MusicGlyphs.shuffle,
+                    onPressed: detail.tracks.isEmpty
+                        ? null
+                        : () =>
+                              controller.playQueue(detail.tracks, shuffle: true),
+                  ),
+                ),
+            ],
           ],
         ),
       ],
@@ -644,6 +1040,7 @@ class _DetailTrackRow extends StatelessWidget {
     required this.isLiked,
     required this.onPlay,
     required this.onLike,
+    this.progress,
   });
 
   final int index;
@@ -652,10 +1049,20 @@ class _DetailTrackRow extends StatelessWidget {
   final bool isLiked;
   final VoidCallback onPlay;
   final VoidCallback onLike;
+  final TrackProgressRecord? progress;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
+    final displayNumber = track.orderNo ?? (index + 1);
+    final badge = track.accessBadge;
+    final progressHint = progress == null
+        ? (track.breakSecond != null && track.breakSecond! > 0
+              ? '已听 ${(track.breakSecond! * 100000 / math.max(1000, track.durationMs)).clamp(1, 99).round()}%'
+              : null)
+        : (progress!.completed
+              ? '已听完'
+              : '已听 ${(progress!.ratio * 100).clamp(1, 99).round()}%');
 
     return TrackMenu(
       track: track,
@@ -673,9 +1080,9 @@ class _DetailTrackRow extends StatelessWidget {
           child: Row(
             children: [
               SizedBox(
-                width: 28,
+                width: displayNumber >= 1000 ? 36 : 28,
                 child: Text(
-                  '${index + 1}',
+                  '$displayNumber',
                   textAlign: TextAlign.center,
                   style: AppTextStyle.caption1
                       .of(context, emphasized: isCurrent)
@@ -710,17 +1117,23 @@ class _DetailTrackRow extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${track.artistNames} · ${track.album.name}',
+                      progressHint != null
+                          ? '$progressHint · ${track.artistNames}'
+                          : '${track.artistNames} · ${track.album.name}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTextStyle.caption1
                           .of(context)
-                          .copyWith(color: colorScheme.onSurfaceVariant),
+                          .copyWith(
+                            color: progress?.completed == true
+                                ? colorScheme.primary.withValues(alpha: 0.85)
+                                : colorScheme.onSurfaceVariant,
+                          ),
                     ),
                   ],
                 ),
               ),
-              if (track.isVipTrack)
+              if (badge != null)
                 Container(
                   margin: const EdgeInsets.only(right: 6),
                   padding: const EdgeInsets.symmetric(
@@ -736,7 +1149,7 @@ class _DetailTrackRow extends StatelessWidget {
                     ),
                   ),
                   child: Text(
-                    'VIP',
+                    badge,
                     style: AppTextStyle.caption2
                         .of(context, emphasized: true)
                         .copyWith(color: colorScheme.primary),
@@ -781,14 +1194,27 @@ class _DetailTrackRow extends StatelessWidget {
 }
 
 class _SaveButton extends ConsumerWidget {
-  const _SaveButton({required this.item});
+  const _SaveButton({
+    required this.item,
+    this.cloudSubscribed,
+    this.onCloudChanged,
+  });
   final SavedCollection item;
+  final bool? cloudSubscribed;
+  final ValueChanged<bool>? onCloudChanged;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final saved = ref.watch(
+    final localSaved = ref.watch(
       savedCollectionsProvider.select((s) => s.any((e) => e.key == item.key)),
     );
+    final isXimalaya = item.platform == MusicPlatformId.ximalaya;
+    final xmLoggedIn = ref.watch(
+      appSettingsProvider.select((s) => s.isXimalayaLoggedIn),
+    );
+    final saved = isXimalaya && xmLoggedIn && cloudSubscribed != null
+        ? (localSaved || cloudSubscribed == true)
+        : localSaved;
     final label = saved ? '取消收藏${item.kind.label}' : '收藏${item.kind.label}';
     return Semantics(
       label: label,
@@ -802,15 +1228,33 @@ class _SaveButton extends ConsumerWidget {
             fill: const Color(0xA8000000),
             shape: AppShape.circle,
             onPressed: () async {
-              final ok = await ref
-                  .read(savedCollectionsProvider.notifier)
-                  .toggle(item);
+              final targetSaved = !saved;
+              var ok = true;
+              if (localSaved != targetSaved) {
+                ok = await ref
+                    .read(savedCollectionsProvider.notifier)
+                    .toggle(item);
+              }
+              var syncedCloud = false;
+              if (isXimalaya && xmLoggedIn) {
+                syncedCloud = await ref
+                    .read(ximalayaClientProvider)
+                    .setAlbumSubscription(item.id, subscribe: targetSaved);
+                if (syncedCloud) {
+                  onCloudChanged?.call(targetSaved);
+                  ref.invalidate(ximalayaSubscribedAlbumsProvider);
+                }
+              }
               if (!context.mounted) return;
-              if (ok) {
-                BannerHost.maybeOf(context)?.show(saved ? '已取消收藏' : '已收藏到音乐库');
+              if (ok || syncedCloud) {
+                final toast = targetSaved
+                    ? (syncedCloud ? '已收藏并同步到喜马拉雅订阅' : '已收藏到音乐库')
+                    : (syncedCloud ? '已取消收藏并同步取消云端订阅' : '已取消收藏');
+                BannerHost.maybeOf(context)?.show(toast);
               } else {
-                BannerHost.maybeOf(context)
-                    ?.show('无法保存收藏，请重试', level: BannerLevel.warning);
+                BannerHost.maybeOf(
+                  context,
+                )?.show('无法保存收藏，请重试', level: BannerLevel.warning);
               }
             },
             child: SizedBox.square(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -6,15 +7,15 @@ import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 
 import '../../core/library/saved_collections.dart';
 import '../../core/models/music_models.dart';
+import '../../core/player/listening_progress.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/settings/app_settings.dart';
-import '../explore/explore_page.dart';
 import '../../ui/ui.dart';
-import '../../widgets/track_menu.dart';
 import '../../widgets/playlist_zoom_card.dart';
+import '../../widgets/track_menu.dart';
 import '../detail/collection_detail_page.dart';
+import '../explore/explore_page.dart';
 import 'login_sheet.dart';
-import 'ximalaya_web.dart';
 
 final userPlaylistsProvider = FutureProvider<List<PlaylistSummary>>((
   ref,
@@ -26,6 +27,16 @@ final userPlaylistsProvider = FutureProvider<List<PlaylistSummary>>((
   return ref.watch(neteaseClientProvider).fetchUserPlaylists(profile.userId);
 });
 
+final ximalayaSubscribedAlbumsProvider = FutureProvider<List<PlaylistSummary>>((
+  ref,
+) async {
+  final profile = ref.watch(
+    appSettingsProvider.select((s) => s.ximalayaAccountProfile),
+  );
+  if (profile == null) return const [];
+  return ref.watch(ximalayaClientProvider).fetchSubscribedAlbums();
+});
+
 class LibraryPage extends ConsumerStatefulWidget {
   const LibraryPage({super.key});
 
@@ -34,26 +45,62 @@ class LibraryPage extends ConsumerStatefulWidget {
 }
 
 class _LibraryPageState extends ConsumerState<LibraryPage> {
+  bool _syncedInitialCloudHistory = false;
+
   @override
   Widget build(BuildContext context) {
+    final platform = ref.watch(browsePlatformProvider);
+    final isSpoken = platform == MusicPlatformId.ximalaya;
     final settings = ref.watch(appSettingsProvider);
-    final saved = ref.watch(savedCollectionsProvider);
+    final allSaved = ref.watch(savedCollectionsProvider);
+    final saved = allSaved.where((e) => e.platform == platform).toList();
     final playback = ref.watch(libraryPresentationProvider);
+    final likedTracks = playback.likedFor(platform);
+    final recentTracks = playback.recentFor(platform);
+    final progress = isSpoken ? ref.watch(listeningProgressProvider) : null;
     final controller = ref.read(playerControllerProvider.notifier);
-    final userPlaylistsAsync = ref.watch(userPlaylistsProvider);
-    final hPad = context.listInsets.margin;
 
-    final userPlaylists = userPlaylistsAsync.value ?? const <PlaylistSummary>[];
+    final userPlaylistsAsync = isSpoken
+        ? ref.watch(ximalayaSubscribedAlbumsProvider)
+        : ref.watch(userPlaylistsProvider);
+    final isPlatformLoggedIn = settings.isLoggedInFor(platform);
+
+    if (isSpoken && isPlatformLoggedIn && !_syncedInitialCloudHistory) {
+      _syncedInitialCloudHistory = true;
+      Future.microtask(() {
+        if (mounted) {
+          unawaited(
+            ref.read(listeningProgressProvider.notifier).syncFromCloud(),
+          );
+        }
+      });
+    }
+
+    final hPad = context.listInsets.margin;
+    final cloudCollections =
+        userPlaylistsAsync.value ?? const <PlaylistSummary>[];
+
     return MusicPage(
       title: '音乐库',
-      isLoading: settings.isLoggedIn && userPlaylistsAsync.isLoading,
+      isLoading: isPlatformLoggedIn && userPlaylistsAsync.isRefreshing,
       onRefresh: () async {
         await Future.wait<void>([
           controller.reloadLocalLibrary(),
-          if (settings.isLoggedIn)
+          if (!isSpoken && settings.isLoggedIn)
             ref.refresh(userPlaylistsProvider.future).then((_) {}),
+          if (isSpoken && settings.isXimalayaLoggedIn) ...[
+            ref.refresh(ximalayaSubscribedAlbumsProvider.future).then((_) {}),
+            ref
+                .read(listeningProgressProvider.notifier)
+                .syncFromCloud()
+                .then((_) {}),
+          ],
         ]);
-        if (context.mounted) BannerHost.maybeOf(context)?.show('已刷新音乐库');
+        if (context.mounted) {
+          BannerHost.maybeOf(
+            context,
+          )?.show(isSpoken ? '已刷新喜马拉雅订阅与收听进度' : '已刷新音乐库');
+        }
       },
       body: Builder(
         builder: (innerContext) {
@@ -66,21 +113,17 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
               parent: AlwaysScrollableScrollPhysics(),
             ),
             slivers: [
-              // 1. Account Card
+              // 1. Account Card (per active source)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 16),
                 sliver: SliverToBoxAdapter(
-                  child: Column(
-                    spacing: 10,
-                    children: [
-                      _AccountOpticalCard(settings: settings),
-                      const XimalayaEntry(),
-                    ],
-                  ),
+                  child: isSpoken
+                      ? _XimalayaAccountOpticalCard(settings: settings)
+                      : _AccountOpticalCard(settings: settings),
                 ),
               ),
 
-              // 2. Dual Hero Zoom Cards (Liked Songs & Recent Plays)
+              // 2. Dual Hero Zoom Cards (Liked & Recent Plays for this source)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 22),
                 sliver: SliverToBoxAdapter(
@@ -89,48 +132,46 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                     children: [
                       Expanded(
                         child: _ZoomHeroCollectionCard(
-                          title: '我喜欢的音乐',
-                          subtitle: '${playback.likedTracks.length} 首歌曲',
-                          coverUrl: playback.likedTracks.firstOrNull
-                              ?.resizedCover(512),
+                          title: isSpoken ? '我喜欢的声音' : '我喜欢的音乐',
+                          subtitle: isSpoken
+                              ? '${likedTracks.length} 集节目'
+                              : '${likedTracks.length} 首歌曲',
+                          coverUrl: likedTracks.firstOrNull?.resizedCover(512),
                           accentColor: innerContext.colorScheme.primary,
                           glyph: MusicGlyphs.heartSolid,
                           detail: CollectionDetailData(
-                            id: -1,
-                            title: '我喜欢的音乐',
+                            id: isSpoken ? -11 : -1,
+                            title: isSpoken ? '我喜欢的声音' : '我喜欢的音乐',
                             subtitle:
-                                '本机红心收藏 · ${playback.likedTracks.length} 首',
-                            coverUrl:
-                                playback.likedTracks.firstOrNull?.coverUrl,
-                            tracks: playback.likedTracks,
+                                '本机红心收藏 · ${likedTracks.length} ${isSpoken ? "集" : "首"}',
+                            coverUrl: likedTracks.firstOrNull?.coverUrl,
+                            tracks: likedTracks,
+                            platform: platform,
                           ),
-                          onPlayAll: playback.likedTracks.isEmpty
+                          onPlayAll: likedTracks.isEmpty
                               ? null
-                              : () =>
-                                    controller.playQueue(playback.likedTracks),
+                              : () => controller.playQueue(likedTracks),
                         ),
                       ),
                       Expanded(
                         child: _ZoomHeroCollectionCard(
-                          title: '最近播放',
-                          subtitle: '${playback.recentTracks.length} 首记录',
-                          coverUrl: playback.recentTracks.firstOrNull
-                              ?.resizedCover(512),
+                          title: isSpoken ? '最近收听' : '最近播放',
+                          subtitle: '${recentTracks.length} 条记录',
+                          coverUrl: recentTracks.firstOrNull?.resizedCover(512),
                           accentColor: const Color(0xFF4254B8),
                           glyph: AppGlyphs.clock,
                           detail: CollectionDetailData(
-                            id: -2,
-                            title: '最近播放',
+                            id: isSpoken ? -12 : -2,
+                            title: isSpoken ? '最近收听' : '最近播放',
                             subtitle:
-                                '本机记录 · ${playback.recentTracks.length} 首',
-                            coverUrl:
-                                playback.recentTracks.firstOrNull?.coverUrl,
-                            tracks: playback.recentTracks,
+                                '本机记录 · ${recentTracks.length} ${isSpoken ? "集" : "首"}',
+                            coverUrl: recentTracks.firstOrNull?.coverUrl,
+                            tracks: recentTracks,
+                            platform: platform,
                           ),
-                          onPlayAll: playback.recentTracks.isEmpty
+                          onPlayAll: recentTracks.isEmpty
                               ? null
-                              : () =>
-                                    controller.playQueue(playback.recentTracks),
+                              : () => controller.playQueue(recentTracks),
                         ),
                       ),
                     ],
@@ -160,7 +201,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                                   vertical: 12,
                                 ),
                                 child: Text(
-                                  '轻点歌单或专辑封面上的星标，收藏到这里',
+                                  isSpoken
+                                      ? '轻点有声专辑封面上的星标，收藏到此处（已登录时同步云端订阅）'
+                                      : '轻点歌单或专辑封面上的星标，收藏到这里',
                                   style: AppTextStyle.footnote
                                       .of(innerContext)
                                       .copyWith(
@@ -188,13 +231,15 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                   ),
                 ),
 
-              // 3. Logged-in NetEase User Playlists
-              if (settings.isLoggedIn) ...[
+              // 3. Logged-in Cloud Playlists (NetEase) or Cloud Subscriptions (Ximalaya)
+              if (isPlatformLoggedIn) ...[
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 12),
                   sliver: SliverToBoxAdapter(
                     child: Text(
-                      '网易云歌单 (${userPlaylists.length})',
+                      isSpoken
+                          ? '我的订阅 (${cloudCollections.length})'
+                          : '网易云歌单 (${cloudCollections.length})',
                       style: AppTextStyle.title3.of(
                         innerContext,
                         emphasized: true,
@@ -205,13 +250,13 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                 SliverPadding(
                   padding: EdgeInsets.symmetric(horizontal: hPad),
                   sliver: SliverToBoxAdapter(
-                    child: PlaylistGrid(items: userPlaylists),
+                    child: PlaylistGrid(items: cloudCollections),
                   ),
                 ),
               ],
 
-              // 4. Recent tracks virtualized list
-              if (playback.recentTracks.isNotEmpty) ...[
+              // 4. Recent tracks virtualized list (isolated by active source)
+              if (recentTracks.isNotEmpty) ...[
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 8),
                   sliver: SliverToBoxAdapter(
@@ -229,7 +274,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                         TonalButton(
                           size: TonalButtonSize.compact,
                           label: '清空',
-                          onPressed: controller.clearRecentPlays,
+                          onPressed: () =>
+                              controller.clearRecentPlays(platform: platform),
                         ),
                       ],
                     ),
@@ -240,9 +286,15 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                   sliver: SuperSliverList(
                     extentEstimation: (index, _) => 58.0,
                     delegate: SliverChildBuilderDelegate((context, index) {
-                      final t = playback.recentTracks[index];
-                      final isCurrent = playback.currentTrack?.id == t.id;
+                      final t = recentTracks[index];
+                      final isCurrent = playback.currentTrack == t;
                       final cs = context.colorScheme;
+                      final rec = progress?.trackOf(t.id);
+                      final resumeHint = rec == null
+                          ? null
+                          : (rec.completed
+                                ? '已听完'
+                                : '已听 ${(rec.ratio * 100).round()}%');
                       return TrackMenu(
                         track: t,
                         child: PressSurface(
@@ -250,10 +302,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                               ? cs.primary.withValues(alpha: 0.10)
                               : Colors.transparent,
                           shape: AppShape.all(FlowRadius.row),
-                          onPressed: () => controller.selectTrack(
-                            playback.recentTracks,
-                            index,
-                          ),
+                          onPressed: () =>
+                              controller.selectTrack(recentTracks, index),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: FlowGeometry.rowInset,
@@ -285,7 +335,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                                             ),
                                       ),
                                       Text(
-                                        t.artistNames,
+                                        resumeHint != null
+                                            ? '${t.artistNames} · $resumeHint'
+                                            : t.artistNames,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: AppTextStyle.caption1
@@ -313,7 +365,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                           ),
                         ),
                       );
-                    }, childCount: playback.recentTracks.take(20).length),
+                    }, childCount: recentTracks.take(20).length),
                   ),
                 ),
               ] else
@@ -437,6 +489,115 @@ class _AccountOpticalCard extends ConsumerWidget {
   }
 }
 
+class _XimalayaAccountOpticalCard extends ConsumerWidget {
+  const _XimalayaAccountOpticalCard({required this.settings});
+
+  final AppSettingsState settings;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final colorScheme = context.colorScheme;
+    final profile = settings.ximalayaAccountProfile;
+
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: SurfaceLevel.card.colorOf(colorScheme),
+        shape: AppShape.all(FlowRadius.card),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            ClipOval(
+              child: profile?.avatarUrl != null
+                  ? MusicArtwork.network(
+                      profile!.avatarUrl!,
+                      width: 50,
+                      height: 50,
+                    )
+                  : Container(
+                      width: 50,
+                      height: 50,
+                      color: colorScheme.primary.withValues(alpha: 0.16),
+                      child: Center(
+                        child: GlyphIcon(
+                          MusicGlyphs.volume,
+                          size: 24,
+                          color: colorScheme.primary,
+                        ),
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: ChangingText(
+                          profile?.nickname ?? '登录喜马拉雅',
+                          style: AppTextStyle.headline.of(context),
+                        ),
+                      ),
+                      if (profile?.isVip == true)
+                        Container(
+                          margin: const EdgeInsets.only(left: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: ShapeDecoration(
+                            color: colorScheme.primary,
+                            shape: AppShape.full,
+                          ),
+                          child: Text(
+                            'VIP 会员',
+                            style: TextStyle(
+                              color: colorScheme.onPrimary,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    profile != null
+                        ? '已同步我的订阅、已购有声书与多端断点续播进度'
+                        : '同步你的喜马拉雅订阅专辑、会员权限与云端收听进度',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyle.caption1
+                        .of(context)
+                        .copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            if (profile == null)
+              TonalButton(
+                label: '登录',
+                glyph: MusicGlyphs.qrCode,
+                onPressed: () => XimalayaLoginSheet.show(context),
+              )
+            else
+              TonalButton(
+                size: TonalButtonSize.compact,
+                label: '退出',
+                onPressed: () =>
+                    ref.read(appSettingsProvider.notifier).logoutXimalaya(),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ZoomHeroCollectionCard extends StatelessWidget {
   const _ZoomHeroCollectionCard({
     required this.title,
@@ -464,6 +625,7 @@ class _ZoomHeroCollectionCard extends StatelessWidget {
         initialTitle: detail.title,
         initialCoverUrl: detail.coverUrl,
         preloadedDetail: detail,
+        platform: detail.platform,
       ),
       cardBuilder: (context, open) => LiftedPress(
         child: PressSurface(
@@ -580,6 +742,7 @@ class _SavedRow extends StatelessWidget {
         initialCoverUrl: item.coverUrl,
         playlistId: album ? null : item.id,
         albumId: album ? item.id : null,
+        platform: item.platform,
       ),
       cardBuilder: (context, open) => PressSurface(
         fill: Colors.transparent,

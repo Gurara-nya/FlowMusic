@@ -40,6 +40,9 @@ class _Output implements PlaybackOutput {
   @override
   Future<void> play() async => actions.add('play');
   @override
+  Future<void> setPlaybackRate(double rate) async =>
+      actions.add('rate ${rate.toStringAsFixed(2)}');
+  @override
   Future<Duration?> readPosition() async {
     reads++;
     final inFlight = reading;

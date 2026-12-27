@@ -1,237 +1,74 @@
-import 'dart:async';
-
-import 'package:flowmusic/core/spoken/session.dart';
-import 'package:flowmusic/core/spoken/site_reader.dart';
-import 'package:flowmusic/core/spoken/transport.dart';
-import 'package:flowmusic/core/spoken/ximalaya_site.dart';
-import 'package:flowmusic/core/settings/app_settings.dart';
-import 'package:flowmusic/features/spoken/transport_bar.dart';
-import 'package:flowmusic/ui/ui.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flowmusic/core/player/player_controller.dart';
+import 'package:flowmusic/features/player/now_playing_page.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'flow_test_app.dart';
 
-Map<String, dynamic> signal({
-  String title = '人文故事',
-  int position = 16000,
-  bool playing = false,
-}) => {
-  'key': 'sound/315',
-  'title': title,
-  'duration': 245000,
-  'position': position,
-  'playing': playing,
-  'ready': true,
-  'seek': true,
-  'previous': true,
-  'next': true,
-};
-
 void main() {
   setUpAll(loadFonts);
-  test(
-    'after restart recheck the website, only a hint resides in settings',
-    () async {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-      ProviderContainer create() => ProviderContainer(
-        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
-      );
-      var root = create();
-      var account = root.read(spokenSessionProvider.notifier);
-      expect(account.destination, XmSite.login);
-      account.checking();
-      expect(root.read(spokenSessionProvider), SpokenSession.checking);
-      account.verified();
-      expect(root.read(spokenSessionProvider), SpokenSession.current);
-      await Future<void>.delayed(Duration.zero);
-      expect(prefs.getKeys(), hasLength(1));
-      expect(prefs.get(prefs.getKeys().single), true);
-      root.dispose();
-      root = create();
-      addTearDown(root.dispose);
-      account = root.read(spokenSessionProvider.notifier);
-      expect(root.read(spokenSessionProvider), SpokenSession.remembered);
-      expect(account.destination, XmSite.subscriptions);
-      account.checking();
-      account.unconfirmed();
-      expect(root.read(spokenSessionProvider), SpokenSession.remembered);
-      account.checking();
-      account.redirected();
-      expect(root.read(spokenSessionProvider), SpokenSession.expired);
-      expect(account.destination, XmSite.login);
-    },
-  );
-  test('reader is unavailable on sign-in, payments, unrelated domains and for invalid commands', () {
-    for (final action in SiteAction.values) {
-      expect(siteRequest(XmSite.login, action), isNull);
-      expect(
-        siteRequest(Uri.https('www.ximalaya.com', '/pay'), action),
-        isNull,
-      );
-      expect(
-        siteRequest(Uri.https('app.invalid', '/sound/381'), action),
-        isNull,
-      );
-    }
-    expect(siteRequest(XmSite.home, SiteAction.seek, seconds: -1), isNull);
-    expect(
-      siteRequest(
-        XmSite.home,
-        SiteAction.selectEpisode,
-        episode: const SpokenRef(SpokenKind.album, 315),
-      ),
-      isNull,
-    );
-    final source = siteRequest(XmSite.subscriptions, SiteAction.catalog)!;
-    for (final banned in [
-      'document.cookie',
-      'localStorage',
-      'sessionStorage',
-      'fetch(',
-      'XMLHttpRequest',
-      'audio.src',
-      'audio.currentSrc',
-      'eval(',
-    ]) {
-      expect(source, isNot(contains(banned)));
-    }
-  });
-  testWidgets('stale status after a navigation cannot revive an old episode', (
-    t,
-  ) async {
-    final service = SpokenTransport();
-    final late = Completer<Map?>();
-    service.attach((op, {episode, seconds}) => late.future, showSite: () {});
-    await t.pump(const Duration(milliseconds: 250));
-    service.detach();
-    service.attach(
-      (op, {episode, seconds}) async => signal(title: '新节目'),
-      showSite: () {},
-    );
-    await t.pump(const Duration(milliseconds: 250));
-    expect(service.media?.title, '新节目');
-    late.complete(signal(title: '旧节目'));
-    await t.pump();
-    expect(service.media?.title, '新节目');
-    service.dispose();
-  });
-  for (final size in [
-    const Size(320, 568),
-    const Size(720, 350),
-    const Size(836, 1200),
-    const Size(1280, 820),
-  ]) {
-    testWidgets('spoken content opens, seeks and dismisses on $size', (
-      t,
-    ) async {
+
+  testWidgets(
+    'unified PlaybackSurface adapts ±15s controls, spoken speed menu, plain-text intro and pauses cleanly on locked VIP episodes',
+    (t) async {
       final app = await FlowTestApp.open(
         t,
-        size: size,
+        size: FlowTestApp.phone,
         platform: TargetPlatform.android,
-        withInitialTrack: false,
       );
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      t.view.viewPadding = const FakeViewPadding(top: 42, bottom: 32);
-      t.view.padding = const FakeViewPadding(top: 42, bottom: 32);
-      final service = app.state.read(spokenTransportProvider);
-      final messages = <SiteAction>[];
-      service.attach((op, {episode, seconds}) async {
-        if (op == SiteAction.status) return signal();
-        messages.add(op);
-        return {'ok': true};
-      }, showSite: () {});
-      await t.pump(const Duration(milliseconds: 330));
-      unawaited(
-        rootNavigatorKey.currentState!.push(
-          PageRouteBuilder<void>(
-            pageBuilder: (context, _, _) => MediaQuery(
-              data: MediaQuery.of(context)
-                  .copyWith(padding: const EdgeInsets.only(top: 106)),
-              child: const Stack(
-                children: [
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 38,
-                    child: SpokenTransportBar(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      await app.run(770);
-      final artwork = find.byKey(const ValueKey('spoken-cover'));
-      expect(artwork, findsOneWidget);
-      final node = t.element(artwork);
-      final original = t.getRect(artwork);
-      await t.tap(artwork);
-      await app.run(1050);
-      expect(t.element(artwork), same(node));
-      expect(t.getSize(artwork).width, greaterThan(original.width));
-      final full = find.byKey(const ValueKey('spoken-expanded-controls'));
-      expect(full, findsOneWidget);
-      expect(t.getRect(full).bottom, lessThanOrEqualTo(size.height - 32));
-      final collapse = t.getRect(find.byKey(const ValueKey('spoken-collapse')));
-      expect(collapse.top, inInclusiveRange(42.0, 68.0));
-      expect(t.getRect(full).overlaps(t.getRect(artwork)), isFalse);
+
+      final ctrl = app.state.read(playerControllerProvider.notifier);
+      await ctrl.playQueue(sampleSpokenTracks);
+      await ctrl.seek(const Duration(seconds: 40));
+      await app.run(800);
+      app.forget();
+
+      // Expand the unified PlaybackSurface
+      await t.tap(find.byKey(const ValueKey('player-sleeve')));
+      await app.run(820);
+      expect(find.byType(NowPlayingPage), findsOneWidget);
+      app.expectSmooth('expand spoken PlaybackSurface');
+
+      // 1. Verify ±15s transport slots replace shuffle/repeat smoothly
+      expect(find.byKey(const ValueKey('spoken-minus15')), findsOneWidget);
+      expect(find.byKey(const ValueKey('spoken-plus15')), findsOneWidget);
+
       await t.tap(find.byKey(const ValueKey('spoken-plus15')));
-      await app.run(400);
-      expect(messages, contains(SiteAction.seek));
-      await t.tap(find.byKey(const ValueKey('spoken-collapse')));
-      await app.run(1100);
-      expect(t.getRect(artwork), original);
-      rootNavigatorKey.currentState!.pop();
+      await app.run(240);
+      expect(ctrl.timeline.position.inSeconds, 55);
+
+      await t.tap(find.byKey(const ValueKey('spoken-minus15')));
+      await app.run(240);
+      expect(ctrl.timeline.position.inSeconds, 40);
+
+      // 2. Verify quality & speed optical menu updates playback rate
+      await t.tap(find.text('高清 128k · 1.0x').last);
+      await app.run(680);
+      expect(find.text('倍速 · 1.5x'), findsOneWidget);
+      await t.tap(find.text('倍速 · 1.5x'));
+      await app.run(680);
+      expect(app.state.read(playerControllerProvider).playbackRate, 1.5);
+      expect(ctrl.timeline.rate, 1.5);
+      expect(find.text('高清 128k · 1.5x'), findsWidgets);
+
+      // 3. Verify plain-text 简介 panel renders HTML-stripped episode description
+      await t.tap(find.text('简介'));
+      await app.run(760);
+      expect(find.text('第一集节目简介：探索深空信号。'), findsOneWidget);
+      expect(find.text('适合夜间收听。'), findsOneWidget);
+      app.expectSmooth('open plain-text intro panel');
+
+      // 4. Verify locked VIP episode (index 2) pauses immediately without runaway auto-skipping
+      await ctrl.jumpToIndex(2);
+      await app.run(500);
+      final lockedState = app.state.read(playerControllerProvider);
+      expect(lockedState.currentIndex, 2);
+      expect(lockedState.isPlaying, isFalse);
+      expect(lockedState.playWhenReady, isFalse);
+      expect(lockedState.requiresXimalayaLogin, isTrue);
+
       await app.close();
-    });
-  }
-
-  testWidgets(
-    'a blocked trial clears reported progress and hands the page back once',
-    (t) async {
-      var stopped = false;
-      var shows = 0;
-      final transport = SpokenTransport();
-      transport.attach(
-        (op, {episode, seconds}) async => stopped
-            ? <String, dynamic>{'guarded': true}
-            : signal(playing: true),
-        showSite: () => shows++,
-      );
-      await t.pump(const Duration(milliseconds: 240));
-      expect(transport.media?.playing, true);
-      stopped = true;
-      await t.pump(const Duration(milliseconds: 480));
-      expect(transport.media, isNull);
-      expect(shows, 1);
-      await t.pump(const Duration(seconds: 2));
-      expect(shows, 1);
-      transport.dispose();
-    },
-  );
-
-  testWidgets(
-    'an unchanged playing indication times out without advancing the clock',
-    (t) async {
-      final transport = SpokenTransport();
-      var handedOff = false;
-      transport.attach(
-        (op, {episode, seconds}) async => signal(playing: true, position: 0),
-        showSite: () => handedOff = true,
-      );
-      for (int i = 0; i < 24; i++) {
-        await t.pump(const Duration(milliseconds: 410));
-      }
-      expect(transport.waiting, true);
-      expect(transport.media?.position, Duration.zero);
-      expect(handedOff, true);
-      transport.dispose();
     },
   );
 }

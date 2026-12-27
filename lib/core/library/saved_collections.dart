@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/music_models.dart';
 import '../settings/app_settings.dart';
 
 enum CollectionKind {
@@ -22,12 +24,17 @@ class SavedCollection {
     required this.title,
     required this.subtitle,
     this.coverUrl,
+    this.platform = MusicPlatformId.netease,
   });
   final int id;
   final CollectionKind kind;
   final String title, subtitle;
   final String? coverUrl;
-  String get key => '${kind.name}-$id';
+  final MusicPlatformId platform;
+
+  String get key => platform == MusicPlatformId.netease
+      ? '${kind.name}-$id'
+      : '${platform.id}:${kind.name}-$id';
 
   String encode() => jsonEncode({
     'kind': kind.name,
@@ -35,6 +42,7 @@ class SavedCollection {
     'title': title,
     'subtitle': subtitle,
     if (coverUrl != null) 'art': coverUrl,
+    if (platform != MusicPlatformId.netease) 'platform': platform.id,
   });
 
   static SavedCollection? decode(String json) {
@@ -49,6 +57,7 @@ class SavedCollection {
         title: title,
         subtitle: x['subtitle'] as String? ?? '',
         coverUrl: x['art'] as String?,
+        platform: MusicPlatformId.fromId(x['platform']?.toString()),
       );
     } on Object {
       return null;
@@ -63,18 +72,63 @@ final savedCollectionsProvider =
 
 class SavedCollections extends Notifier<List<SavedCollection>> {
   static const _key = 'flow_saved_collections_v1';
+  static const _legacySpokenShelfKey = 'flow_spoken_shelf_v1';
+  static const _legacyMigratedKey = 'flow_spoken_shelf_migrated_v2';
   late SharedPreferences _prefs;
   late List<SavedCollection> _persisted;
   Future<void> _writes = Future.value();
 
   List<SavedCollection> _read() {
     final seen = <String>{};
-    return List.unmodifiable([
+    final items = <SavedCollection>[
       for (final row in _prefs.getStringList(_key) ?? const <String>[])
         if (SavedCollection.decode(row) case final item?
             when seen.add(item.key))
           item,
-    ]);
+    ];
+
+    if (_prefs.getBool(_legacyMigratedKey) != true) {
+      final legacyRows =
+          _prefs.getStringList(_legacySpokenShelfKey) ?? const <String>[];
+      var added = false;
+      for (final row in legacyRows) {
+        try {
+          final data = jsonDecode(row) as Map<String, dynamic>;
+          if (data['saved'] == true && data['type'] == 'album') {
+            final id = (data['id'] as num?)?.toInt() ?? 0;
+            final title = (data['title'] ?? '').toString().trim();
+            if (id > 0 && title.isNotEmpty) {
+              final migrated = SavedCollection(
+                id: id,
+                kind: CollectionKind.album,
+                title: title,
+                subtitle: '喜马拉雅专辑',
+                platform: MusicPlatformId.ximalaya,
+              );
+              if (seen.add(migrated.key)) {
+                items.add(migrated);
+                added = true;
+              }
+            }
+          }
+        } on Object {
+          // Ignore malformed legacy entries.
+        }
+      }
+      _writes = _writes.then((_) async {
+        try {
+          if (added) {
+            await _prefs.setStringList(_key, [
+              for (final e in items) e.encode(),
+            ]);
+          }
+          await _prefs.setBool(_legacyMigratedKey, true);
+        } on Object {
+          // Best-effort legacy shelf migration.
+        }
+      });
+    }
+    return List.unmodifiable(items);
   }
 
   @override

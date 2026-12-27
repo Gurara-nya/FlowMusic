@@ -5,17 +5,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/models/music_models.dart';
 import '../core/player/player_controller.dart';
 import '../core/settings/app_settings.dart';
 import '../core/spoken/source.dart';
-import '../core/spoken/ximalaya_site.dart';
 import '../core/update/update_controller.dart';
 import '../features/explore/explore_page.dart';
 import '../features/home/home_page.dart';
 import '../features/library/library_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/settings/update_card.dart';
-import '../features/spoken/spoken_browse.dart';
 import '../ui/ui.dart';
 import 'floating_controls.dart';
 import 'flow_navigation_rail.dart';
@@ -84,12 +83,18 @@ class FlowShell extends ConsumerStatefulWidget {
 
 class _FlowShellState extends ConsumerState<FlowShell> {
   String? _announced;
-  final _spokenDepth = ValueNotifier<double>(0);
   final _motions = {for (final tab in FlowTab.values) tab: NavigationMotion()};
+  final _spokenMotions = {
+    for (final tab in FlowTab.values)
+      if (tab != FlowTab.settings) tab: NavigationMotion(),
+  };
+
   @override
   void dispose() {
-    _spokenDepth.dispose();
     for (final m in _motions.values) {
+      m.dispose();
+    }
+    for (final m in _spokenMotions.values) {
       m.dispose();
     }
     super.dispose();
@@ -125,7 +130,6 @@ class _FlowShellState extends ConsumerState<FlowShell> {
     final hasTrack = ref.watch(
       playerControllerProvider.select((s) => s.hasTrack),
     );
-    final browser = ref.watch(spokenWindowProvider.select((s) => s.created));
     final pageColor = SurfaceLevel.page.colorOf(context.colorScheme);
 
     void selectIndex(int index) {
@@ -142,10 +146,6 @@ class _FlowShellState extends ConsumerState<FlowShell> {
 
     return PopGuard(
       onPop: (context) async {
-        if (ref.read(spokenWindowProvider).visible) {
-          await ref.read(spokenWindowProvider.notifier).back();
-          return false;
-        }
         final navigator = FlowShell._key(tab, source).currentState;
         if (navigator != null && await navigator.maybePop()) {
           return false;
@@ -177,9 +177,9 @@ class _FlowShellState extends ConsumerState<FlowShell> {
                 child: FloatingControls(
                   mobile: mobile,
                   depth: tab != FlowTab.settings && source == FlowSource.spoken
-                      ? _spokenDepth
+                      ? _spokenMotions[tab]!.depth
                       : _motions[tab]!.depth,
-                  hasTrack: hasTrack || browser,
+                  hasTrack: hasTrack,
                   navigation: NavigationDock(
                     horizontalMargin: FlowGeometry.edge,
                     maxWidth: FlowGeometry.maxDock,
@@ -199,13 +199,16 @@ class _FlowShellState extends ConsumerState<FlowShell> {
                     axis: mobile ? Axis.horizontal : Axis.vertical,
                     retainDuringTransition: (index, entering) =>
                         !entering || index == FlowTab.settings.index,
-                    pageBuilder: (context, index, active) => _TabHostPage(
-                      tab: FlowTab.values[index],
-                      active: active,
-                      motion: _motions[FlowTab.values[index]]!,
-                      navigatorKey:
-                          FlowShell._navigators[FlowTab.values[index]]!,
-                    ),
+                    pageBuilder: (context, index, active) {
+                      final item = FlowTab.values[index];
+                      return _TabHostPage(
+                        tab: item,
+                        active: active,
+                        motion: _motions[item]!,
+                        spokenMotion: _spokenMotions[item],
+                        navigatorKey: FlowShell._navigators[item]!,
+                      );
+                    },
                   ),
                 ),
               ),
@@ -260,12 +263,14 @@ class _TabHostPage extends ConsumerStatefulWidget {
     required this.active,
     required this.navigatorKey,
     required this.motion,
+    this.spokenMotion,
   });
 
   final FlowTab tab;
   final bool active;
   final GlobalKey<NavigatorState> navigatorKey;
   final NavigationMotion motion;
+  final NavigationMotion? spokenMotion;
 
   @override
   ConsumerState<_TabHostPage> createState() => _TabHostPageState();
@@ -273,13 +278,17 @@ class _TabHostPage extends ConsumerStatefulWidget {
 
 class _TabHostPageState extends ConsumerState<_TabHostPage> {
   final _heroes = HeroController();
+  final _spokenHeroes = HeroController();
 
-  late final Widget _page = switch (widget.tab) {
+  Widget _createRootPage() => switch (widget.tab) {
     FlowTab.home => const HomePage(),
     FlowTab.explore => const ExplorePage(),
     FlowTab.library => const LibraryPage(),
     FlowTab.settings => const SettingsPage(),
   };
+
+  late final Widget _musicPage = _createRootPage();
+  late final Widget _spokenPage = _createRootPage();
 
   FocusNode? _heldFocus;
 
@@ -306,13 +315,18 @@ class _TabHostPageState extends ConsumerState<_TabHostPage> {
 
   @override
   Widget build(BuildContext context) {
-    final music = BarredNavigator(
-      key: widget.navigatorKey,
-      // Both navigators sit below the floating transport, even on a tablet.
-      barred: true,
-      observers: [widget.motion, _heroes],
-      pages: [RootPage(child: PageFocusScope(child: _page))],
-      onDidRemovePage: (_) {},
+    final music = ProviderScope(
+      overrides: [
+        browsePlatformProvider.overrideWithValue(MusicPlatformId.netease),
+      ],
+      child: BarredNavigator(
+        key: widget.navigatorKey,
+        // Both navigators sit below the floating transport, even on a tablet.
+        barred: true,
+        observers: [widget.motion, _heroes],
+        pages: [RootPage(child: PageFocusScope(child: _musicPage))],
+        onDidRemovePage: (_) {},
+      ),
     );
     return PageActivityScope(
       isActive: widget.active,
@@ -323,7 +337,26 @@ class _TabHostPageState extends ConsumerState<_TabHostPage> {
           child: KeyboardInsetHold(
             child: widget.tab == FlowTab.settings
                 ? music
-                : _SourcePages(tab: widget.tab, music: music),
+                : _SourcePages(
+                    tab: widget.tab,
+                    music: music,
+                    spoken: ProviderScope(
+                      overrides: [
+                        browsePlatformProvider.overrideWithValue(
+                          MusicPlatformId.ximalaya,
+                        ),
+                      ],
+                      child: BarredNavigator(
+                        key: FlowShell._spoken[widget.tab],
+                        barred: true,
+                        observers: [?widget.spokenMotion, _spokenHeroes],
+                        pages: [
+                          RootPage(child: PageFocusScope(child: _spokenPage)),
+                        ],
+                        onDidRemovePage: (_) {},
+                      ),
+                    ),
+                  ),
           ),
         ),
       ),
@@ -331,12 +364,18 @@ class _TabHostPageState extends ConsumerState<_TabHostPage> {
   }
 }
 
-/// Each source owns its own routes and search layer. Parking the entire
-/// navigator keeps a music album in place without covering spoken content.
+/// Each source owns its own routes and search layer, mounting the exact same
+/// UI pages (`HomePage`, `ExplorePage`, `LibraryPage`) over separate providers.
 class _SourcePages extends ConsumerWidget {
-  const _SourcePages({required this.tab, required this.music});
+  const _SourcePages({
+    required this.tab,
+    required this.music,
+    required this.spoken,
+  });
   final FlowTab tab;
   final Widget music;
+  final Widget spoken;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final source = ref.watch(flowSourceProvider);
@@ -349,18 +388,7 @@ class _SourcePages extends ConsumerWidget {
         enabled: active,
         child: ExcludeFocus(
           excluding: !active,
-          child: index == FlowSource.music.index
-              ? music
-              : BarredNavigator(
-                  key: FlowShell._spoken[tab],
-                  barred: true,
-                  pages: [
-                    RootPage(
-                      child: PageFocusScope(child: SpokenBrowse(tab: tab)),
-                    ),
-                  ],
-                  onDidRemovePage: (_) {},
-                ),
+          child: index == FlowSource.music.index ? music : spoken,
         ),
       ),
     );

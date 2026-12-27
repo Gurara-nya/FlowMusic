@@ -6,14 +6,24 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../app/messages.dart';
 import '../../design_system/artwork_palette.dart';
 import '../library/saved_collections.dart';
 import '../models/lyric_models.dart';
 import '../models/music_models.dart';
-import '../providers/netease_client.dart';
+import '../providers/music_provider.dart';
 import '../settings/app_settings.dart';
+import 'listening_progress.dart';
 import 'playback_output.dart';
 import 'playback_timeline.dart';
+
+typedef AlbumQueueContinuation = ({
+  int albumId,
+  int totalCount,
+  int nextPage,
+  int pageSize,
+  bool ascending,
+});
 
 enum PlaybackRepeatMode {
   loopAll('列表循环'),
@@ -36,6 +46,7 @@ class PlaybackState {
     this.position = Duration.zero,
     this.duration = Duration.zero,
     this.volume = 0.85,
+    this.playbackRate = 1.0,
     this.repeatMode = PlaybackRepeatMode.loopAll,
     this.streamInfo,
     this.lyrics = ParsedLyrics.empty,
@@ -43,6 +54,7 @@ class PlaybackState {
     this.comments = const [],
     this.isLoadingComments = false,
     this.errorMessage,
+    this.requiresXimalayaLogin = false,
     this.likedTracks = const [],
     this.recentTracks = const [],
   });
@@ -58,6 +70,7 @@ class PlaybackState {
   final Duration position;
   final Duration duration;
   final double volume;
+  final double playbackRate;
   final PlaybackRepeatMode repeatMode;
   final SongStreamInfo? streamInfo;
   final ParsedLyrics lyrics;
@@ -65,15 +78,23 @@ class PlaybackState {
   final List<SongComment> comments;
   final bool isLoadingComments;
   final String? errorMessage;
+  final bool requiresXimalayaLogin;
   final List<Track> likedTracks;
   final List<Track> recentTracks;
 
   bool get hasTrack => currentTrack != null;
+  bool get isSpokenTrack => currentTrack?.platform == MusicPlatformId.ximalaya;
 
   bool isLiked(Track? track) {
     if (track == null) return false;
-    return likedTracks.any((t) => t.id == track.id);
+    return likedTracks.contains(track);
   }
+
+  List<Track> likedFor(MusicPlatformId platform) =>
+      likedTracks.where((t) => t.platform == platform).toList(growable: false);
+
+  List<Track> recentFor(MusicPlatformId platform) =>
+      recentTracks.where((t) => t.platform == platform).toList(growable: false);
 
   double get progressRatio {
     final total = duration.inMilliseconds;
@@ -91,6 +112,7 @@ class PlaybackState {
     Duration? position,
     Duration? duration,
     double? volume,
+    double? playbackRate,
     PlaybackRepeatMode? repeatMode,
     SongStreamInfo? streamInfo,
     bool clearStreamInfo = false,
@@ -99,6 +121,7 @@ class PlaybackState {
     List<SongComment>? comments,
     bool? isLoadingComments,
     String? errorMessage,
+    bool? requiresXimalayaLogin,
     bool clearError = false,
     List<Track>? likedTracks,
     List<Track>? recentTracks,
@@ -113,6 +136,7 @@ class PlaybackState {
       position: position ?? this.position,
       duration: duration ?? this.duration,
       volume: volume ?? this.volume,
+      playbackRate: playbackRate ?? this.playbackRate,
       repeatMode: repeatMode ?? this.repeatMode,
       streamInfo: clearStreamInfo ? null : (streamInfo ?? this.streamInfo),
       lyrics: lyrics ?? this.lyrics,
@@ -120,6 +144,9 @@ class PlaybackState {
       comments: comments ?? this.comments,
       isLoadingComments: isLoadingComments ?? this.isLoadingComments,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      requiresXimalayaLogin: clearError
+          ? false
+          : (requiresXimalayaLogin ?? this.requiresXimalayaLogin),
       likedTracks: likedTracks ?? this.likedTracks,
       recentTracks: recentTracks ?? this.recentTracks,
     );
@@ -146,11 +173,13 @@ final playerPresentationProvider = Provider<PlaybackState>((ref) {
         s.isPlaying,
         s.isLoading,
         s.duration,
+        s.playbackRate,
         s.repeatMode,
         s.streamInfo,
         s.comments,
         s.isLoadingComments,
         s.errorMessage,
+        s.requiresXimalayaLogin,
         s.likedTracks,
       ),
     ),
@@ -171,6 +200,8 @@ class PlayerController extends Notifier<PlaybackState> {
   static const _kLikedKey = 'flow_local_liked_tracks_v1';
   static const _kRecentKey = 'flow_local_recent_tracks_v1';
   static const _kVolumeKey = 'flow_player_volume_v1';
+  static const _kLegacySpokenShelfKey = 'flow_spoken_shelf_v1';
+  static const _kLegacyEpisodesMigratedKey = 'flow_spoken_episodes_migrated_v2';
 
   PlaybackSession? _session;
   late PlaybackTimeline timeline;
@@ -179,6 +210,10 @@ class PlayerController extends Notifier<PlaybackState> {
   int _command = 0;
   int _playlistTicket = 0;
   Track? _upNext;
+  AlbumQueueContinuation? _albumContinuation;
+  int _trackStartedAtMs = 0;
+  int _lastLocalProgressMs = 0;
+  int _lastCloudProgressMs = 0;
   Timer? _persistVolume;
   double? _unsavedVolume;
   int get transportRevision => _command;
@@ -188,12 +223,22 @@ class PlayerController extends Notifier<PlaybackState> {
   PlaybackState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final savedVolume = (prefs.getDouble(_kVolumeKey) ?? 0.85).clamp(0.0, 1.0);
-    final liked = _decodeTrackList(prefs.getString(_kLikedKey));
-    final recent = _decodeTrackList(prefs.getString(_kRecentKey));
+    var liked = _decodeTrackList(prefs.getString(_kLikedKey));
+    var recent = _decodeTrackList(prefs.getString(_kRecentKey));
+
+    if (prefs.getBool(_kLegacyEpisodesMigratedKey) != true) {
+      final migrated = _migrateLegacySpokenEpisodes(prefs, liked, recent);
+      liked = migrated.liked;
+      recent = migrated.recent;
+    }
 
     final initialTrack = recent.firstOrNull;
+    final initialRate = initialTrack?.platform == MusicPlatformId.ximalaya
+        ? (prefs.getDouble('flow_spoken_playback_rate') ?? 1.0).clamp(0.5, 3.0)
+        : 1.0;
     timeline = PlaybackTimeline()
-      ..reset(initialTrack?.duration ?? Duration.zero);
+      ..reset(initialTrack?.duration ?? Duration.zero)
+      ..setRate(initialRate);
     ref.onDispose(() {
       _loadGeneration++;
       _metadataGeneration++;
@@ -210,6 +255,7 @@ class PlayerController extends Notifier<PlaybackState> {
 
     return PlaybackState(
       volume: savedVolume,
+      playbackRate: initialRate,
       likedTracks: liked,
       recentTracks: recent,
       currentTrack: initialTrack,
@@ -220,7 +266,98 @@ class PlayerController extends Notifier<PlaybackState> {
   }
 
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
-  NeteaseClient get _client => ref.read(neteaseClientProvider);
+  MusicProvider _providerFor(MusicPlatformId platform) =>
+      ref.read(musicProviderByIdProvider(platform));
+
+  ({List<Track> liked, List<Track> recent}) _migrateLegacySpokenEpisodes(
+    SharedPreferences prefs,
+    List<Track> currentLiked,
+    List<Track> currentRecent,
+  ) {
+    final rows = prefs.getStringList(_kLegacySpokenShelfKey) ?? const [];
+    if (rows.isEmpty) {
+      unawaited(prefs.setBool(_kLegacyEpisodesMigratedKey, true));
+      return (liked: currentLiked, recent: currentRecent);
+    }
+    final nextLiked = [...currentLiked];
+    final nextRecent = [...currentRecent];
+    var changedLiked = false;
+    var changedRecent = false;
+    for (final row in rows) {
+      try {
+        final data = jsonDecode(row) as Map<String, dynamic>;
+        if (data['type'] != 'episode') continue;
+        final id = (data['id'] as num?)?.toInt() ?? 0;
+        final title = (data['title'] ?? '').toString().trim();
+        if (id <= 0 || title.isEmpty) continue;
+        final track = Track(
+          id: id,
+          name: title,
+          artists: const [ArtistRef(id: 0, name: '喜马拉雅')],
+          album: const AlbumRef(
+            id: 0,
+            name: '喜马拉雅有声',
+            platform: MusicPlatformId.ximalaya,
+          ),
+          durationMs: 0,
+          platform: MusicPlatformId.ximalaya,
+        );
+        if (data['saved'] == true && !nextLiked.contains(track)) {
+          nextLiked.add(track);
+          changedLiked = true;
+        }
+        if (!nextRecent.contains(track)) {
+          nextRecent.add(track);
+          changedRecent = true;
+        }
+      } on Object {
+        // Ignore malformed legacy entry.
+      }
+    }
+    unawaited(() async {
+      try {
+        if (changedLiked) await _saveTrackList(_kLikedKey, nextLiked);
+        if (changedRecent) await _saveTrackList(_kRecentKey, nextRecent);
+        await prefs.setBool(_kLegacyEpisodesMigratedKey, true);
+      } on Object {
+        // Best-effort legacy migration write.
+      }
+    }());
+    return (
+      liked: List<Track>.unmodifiable(nextLiked),
+      recent: List<Track>.unmodifiable(nextRecent),
+    );
+  }
+
+  void _flushCurrentProgress({
+    bool syncCloud = false,
+    bool completed = false,
+  }) {
+    final track = state.currentTrack;
+    if (track == null || track.platform != MusicPlatformId.ximalaya) return;
+    final pos = timeline.position;
+    final dur = state.duration > Duration.zero
+        ? state.duration
+        : track.duration;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final playedSec = _trackStartedAtMs > 0
+        ? max(1, (nowMs - _trackStartedAtMs) ~/ 1000)
+        : pos.inSeconds;
+    ref
+        .read(listeningProgressProvider.notifier)
+        .recordProgress(
+          track,
+          position: pos,
+          duration: dur,
+          completed: completed,
+          immediateSave: true,
+          syncCloud: syncCloud,
+          startedAtMs: _trackStartedAtMs,
+          playedSeconds: playedSec,
+        );
+    _lastLocalProgressMs = nowMs;
+    if (syncCloud) _lastCloudProgressMs = nowMs;
+  }
 
   bool _current(int token) => ref.mounted && token == _loadGeneration;
 
@@ -235,6 +372,30 @@ class PlayerController extends Notifier<PlaybackState> {
       final total = state.duration;
       final next = total > Duration.zero && position > total ? total : position;
       if (state.position != next) state = state.copyWith(position: next);
+      final track = state.currentTrack;
+      if (track != null &&
+          track.platform == MusicPlatformId.ximalaya &&
+          state.isPlaying) {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - _lastLocalProgressMs >= 5000) {
+          final shouldSyncCloud = nowMs - _lastCloudProgressMs >= 25000;
+          _lastLocalProgressMs = nowMs;
+          if (shouldSyncCloud) _lastCloudProgressMs = nowMs;
+          final playedSec = _trackStartedAtMs > 0
+              ? max(1, (nowMs - _trackStartedAtMs) ~/ 1000)
+              : next.inSeconds;
+          ref
+              .read(listeningProgressProvider.notifier)
+              .recordProgress(
+                track,
+                position: next,
+                duration: total > Duration.zero ? total : track.duration,
+                syncCloud: shouldSyncCloud,
+                startedAtMs: _trackStartedAtMs,
+                playedSeconds: playedSec,
+              );
+        }
+      }
     },
     onDuration: (duration) {
       if (!_current(token) || duration == state.duration) return;
@@ -261,7 +422,11 @@ class PlayerController extends Notifier<PlaybackState> {
     onError: (error) => _loadFailed(token, '播放失败：$error'),
   );
 
-  void _loadFailed(int token, String error) {
+  void _loadFailed(
+    int token,
+    String error, {
+    bool requiresXimalayaLogin = false,
+  }) {
     if (!_current(token)) return;
     _session?.dispose();
     _session = null;
@@ -272,56 +437,114 @@ class PlayerController extends Notifier<PlaybackState> {
       playWhenReady: false,
       clearStreamInfo: true,
       errorMessage: error,
+      requiresXimalayaLogin: requiresXimalayaLogin,
     );
   }
 
   /// A slow playlist must not replace a newer queue or undo a pause/seek.
   /// Keep the current recording running until the new list is ready.
-  Future<String?> playPlaylist(int id) async {
+  Future<String?> playPlaylist(
+    int id, {
+    MusicPlatformId platform = MusicPlatformId.netease,
+  }) async {
     final ticket = ++_playlistTicket;
     final command = _command;
     bool current() =>
         ref.mounted && ticket == _playlistTicket && command == _command;
     try {
-      final detail = await _client.fetchPlaylistDetail(id);
+      final detail = await _providerFor(platform).fetchPlaylistDetail(id);
       if (!current()) return null;
-      if (detail.tracks.isEmpty) return '这个歌单暂无可播放的歌曲';
-      await playQueue(detail.tracks);
+      if (detail.tracks.isEmpty) {
+        return platform == MusicPlatformId.ximalaya
+            ? '这个专辑暂无可收听的分集'
+            : '这个歌单暂无可播放的歌曲';
+      }
+      int startIndex = 0;
+      Duration? startOffset;
+      if (platform == MusicPlatformId.ximalaya) {
+        final resume = ref.read(listeningProgressProvider).albumOf(id);
+        final targetTrackId = resume?.trackId ?? detail.lastPlayTrackId;
+        if (targetTrackId != null) {
+          final found = detail.tracks.indexWhere((t) => t.id == targetTrackId);
+          if (found >= 0) {
+            startIndex = found;
+            startOffset = ref
+                .read(listeningProgressProvider.notifier)
+                .resumeOffsetFor(detail.tracks[found]);
+          }
+        }
+      }
+      await playQueue(
+        detail.tracks,
+        initialIndex: startIndex,
+        initialPosition: startOffset,
+        albumContinuation:
+            platform == MusicPlatformId.ximalaya && detail.hasMorePages
+            ? (
+                albumId: detail.id,
+                totalCount: detail.effectiveTotalCount,
+                nextPage: detail.pageNum + 1,
+                pageSize: detail.pageSize,
+                ascending: detail.ascending,
+              )
+            : null,
+      );
     } catch (_) {
-      if (current()) return '歌单加载失败，请稍后重试';
+      if (current()) {
+        return platform == MusicPlatformId.ximalaya
+            ? '专辑加载失败，请稍后重试'
+            : '歌单加载失败，请稍后重试';
+      }
     }
     return null;
   }
 
-  Future<void> selectTrack(List<Track> tracks, int index) {
+  Future<void> selectTrack(
+    List<Track> tracks,
+    int index, {
+    AlbumQueueContinuation? albumContinuation,
+  }) {
     if (index < 0 || index >= tracks.length) return Future.value();
     if (state.currentIndex == index &&
         (state.isLoading || state.streamInfo != null) &&
         listEquals(state.queue, tracks)) {
       return togglePlayPause();
     }
-    return playQueue(tracks, initialIndex: index);
+    return playQueue(
+      tracks,
+      initialIndex: index,
+      albumContinuation: albumContinuation,
+    );
   }
 
   Future<void> playQueue(
     List<Track> tracks, {
     int initialIndex = 0,
     bool shuffle = false,
+    Duration? initialPosition,
+    AlbumQueueContinuation? albumContinuation,
   }) async {
     if (tracks.isEmpty) return;
     final safeIdx = initialIndex.clamp(0, tracks.length - 1);
+    _albumContinuation = albumContinuation;
     if (shuffle && state.repeatMode != PlaybackRepeatMode.shuffle) {
       toggleShuffle();
     }
-    await _loadAndPlayIndex(safeIdx, queue: List<Track>.unmodifiable(tracks));
+    await _loadAndPlayIndex(
+      safeIdx,
+      queue: List<Track>.unmodifiable(tracks),
+      startAt: initialPosition ?? Duration.zero,
+      useSavedResume: initialPosition == null,
+    );
   }
 
   Future<void> playSingleTrack(Track track) async {
-    final existingIdx = state.queue.indexWhere((t) => t.id == track.id);
+    final existingIdx = state.queue.indexOf(track);
     if (existingIdx >= 0) {
       await _loadAndPlayIndex(existingIdx);
       return;
     }
+    _albumContinuation = null;
     final nextQueue = <Track>[track, ...state.queue];
     await _loadAndPlayIndex(0, queue: List<Track>.unmodifiable(nextQueue));
   }
@@ -336,30 +559,50 @@ class PlayerController extends Notifier<PlaybackState> {
     List<Track>? queue,
     AudioQualityLevel? overrideQuality,
     Duration startAt = Duration.zero,
+    bool useSavedResume = true,
     bool playWhenReady = true,
     bool preserveTrack = false,
   }) async {
     final tracks = queue ?? state.queue;
     if (index < 0 || index >= tracks.length) return;
+    if (!preserveTrack) {
+      _flushCurrentProgress(syncCloud: true);
+    }
     final track = tracks[index];
     final token = ++_loadGeneration;
     _command++;
     _session?.dispose();
     _session = null;
+    final effectiveRate = track.platform == MusicPlatformId.ximalaya
+        ? ref.read(appSettingsProvider).spokenPlaybackRate
+        : 1.0;
+
     if (preserveTrack) {
       // A quality change is still the same recording. Keep the queue,
       // palette, lyric scroll position, and playhead through preparation.
       timeline.setPlaying(false);
+      timeline.setRate(effectiveRate);
       timeline.seek(startAt);
       state = state.copyWith(
         isLoading: true,
         playWhenReady: playWhenReady,
+        playbackRate: effectiveRate,
         position: startAt,
         clearError: true,
       );
     } else {
       if (queue != null || _upNext == track) _upNext = null;
-      timeline.reset(track.duration, position: startAt);
+      final resolvedStart =
+          (startAt == Duration.zero &&
+              useSavedResume &&
+              track.platform == MusicPlatformId.ximalaya)
+          ? ref.read(listeningProgressProvider.notifier).resumeOffsetFor(track)
+          : startAt;
+      _trackStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+      _lastLocalProgressMs = _trackStartedAtMs;
+      _lastCloudProgressMs = _trackStartedAtMs;
+      timeline.reset(track.duration, position: resolvedStart);
+      timeline.setRate(effectiveRate);
       state = state.copyWith(
         currentTrack: track,
         queue: tracks,
@@ -367,6 +610,7 @@ class PlayerController extends Notifier<PlaybackState> {
         playWhenReady: playWhenReady,
         isLoading: true,
         isPlaying: false,
+        playbackRate: effectiveRate,
         position: timeline.position,
         duration: track.duration,
         clearStreamInfo: true,
@@ -390,13 +634,36 @@ class PlayerController extends Notifier<PlaybackState> {
     try {
       final quality =
           overrideQuality ?? ref.read(appSettingsProvider).preferredQuality;
-      final stream = await _client.resolveStream(
+      final provider = _providerFor(track.platform);
+      final stream = await provider.resolveStream(
         track,
         preferredQuality: quality,
       );
       if (!_current(token)) return;
+      if (stream != null && stream.isLocked) {
+        final needsLogin =
+            track.platform == MusicPlatformId.ximalaya &&
+            !ref.read(ximalayaClientProvider).hasLoginCookie;
+        final msg =
+            stream.lockReason ??
+            (needsLogin
+                ? '该分集需登录喜马拉雅账号后收听'
+                : '该分集需喜马拉雅 VIP 或已购权限');
+        _loadFailed(token, msg, requiresXimalayaLogin: needsLogin);
+        showFlowBanner(msg, level: BannerLevel.warning);
+        return;
+      }
       if (stream == null || stream.url.isEmpty) {
-        _loadFailed(token, '该曲目暂无可用音源（可能需要登录网易云 VIP 账号）');
+        final msg = track.platform == MusicPlatformId.ximalaya
+            ? '该节目暂无可用音源（可能需要登录喜马拉雅 VIP 或已购账号）'
+            : '该曲目暂无可用音源（可能需要登录网易云 VIP 账号）';
+        _loadFailed(
+          token,
+          msg,
+          requiresXimalayaLogin:
+              track.platform == MusicPlatformId.ximalaya &&
+              !ref.read(ximalayaClientProvider).hasLoginCookie,
+        );
         return;
       }
       state = state.copyWith(streamInfo: stream);
@@ -407,6 +674,7 @@ class PlayerController extends Notifier<PlaybackState> {
           state.volume,
           position: timeline.position,
           playing: state.playWhenReady,
+          rate: effectiveRate,
         );
       } else {
         timeline.setPlaying(state.playWhenReady);
@@ -468,7 +736,7 @@ class PlayerController extends Notifier<PlaybackState> {
 
   Future<bool> _loadText(Track track, int token, bool preferAmll) async {
     try {
-      final lyrics = await _client.fetchLyrics(
+      final lyrics = await _providerFor(track.platform).fetchLyrics(
         track,
         preferAmllTtml: preferAmll,
       );
@@ -486,7 +754,9 @@ class PlayerController extends Notifier<PlaybackState> {
 
   Future<bool> _loadComments(Track track, int token) async {
     try {
-      final comments = await _client.fetchHotComments(track.id, limit: 25);
+      final comments = await _providerFor(
+        track.platform,
+      ).fetchHotComments(track.id, limit: 25);
       if (ref.mounted && token == _metadataGeneration) {
         state = state.copyWith(comments: comments, isLoadingComments: false);
         return true;
@@ -503,15 +773,47 @@ class PlayerController extends Notifier<PlaybackState> {
   Future<void> play() => _setPlaying(true);
   Future<void> pause() => _setPlaying(false);
 
+  Future<void> seekRelative(Duration delta) => seek(timeline.position + delta);
+
+  Future<void> setPlaybackRate(double rate) async {
+    final clamped = rate.clamp(0.5, 3.0);
+    await ref.read(appSettingsProvider.notifier).setSpokenPlaybackRate(clamped);
+    if (!ref.mounted) return;
+    if (state.currentTrack?.platform != MusicPlatformId.ximalaya) return;
+    if ((state.playbackRate - clamped).abs() < 0.001) return;
+    timeline.setRate(clamped);
+    state = state.copyWith(
+      playbackRate: clamped,
+      position: timeline.position,
+    );
+    final session = _session;
+    if (session != null) {
+      try {
+        await session.setPlaybackRate(clamped);
+      } catch (error) {
+        if (ref.mounted && session == _session) {
+          state = state.copyWith(errorMessage: '调整倍速失败：$error');
+        }
+      }
+    }
+  }
+
   // System media keys may repeat. Never interpret "pause" as a toggle,
   // even during a slow URL resolution or an in-flight decoder command.
   Future<void> _setPlaying(bool requested) async {
     _playlistTicket++;
     if (!state.hasTrack || state.playWhenReady == requested) return;
+    if (!requested) {
+      _flushCurrentProgress(syncCloud: true);
+    }
     if (state.streamInfo == null && !state.isLoading) {
       if (!requested) return;
       final idx = state.currentIndex >= 0 ? state.currentIndex : 0;
-      await _loadAndPlayIndex(idx, startAt: timeline.position);
+      await _loadAndPlayIndex(
+        idx,
+        startAt: timeline.position,
+        useSavedResume: timeline.position == Duration.zero,
+      );
       return;
     }
     final command = ++_command;
@@ -538,6 +840,7 @@ class PlayerController extends Notifier<PlaybackState> {
   /// Release native playback and invalidate pending loads. The next play
   /// resumes the same queue and head, including after a notification stop.
   void stop() {
+    _flushCurrentProgress(syncCloud: true);
     _playlistTicket++;
     _loadGeneration++;
     _command++;
@@ -569,6 +872,7 @@ class PlayerController extends Notifier<PlaybackState> {
     if (session != null) timeline.setPlaying(false);
     timeline.seek(clamped);
     state = state.copyWith(position: clamped, clearError: session != null);
+    _flushCurrentProgress(syncCloud: false);
     if (session == null) return;
     try {
       await session.seek(clamped);
@@ -699,15 +1003,59 @@ class PlayerController extends Notifier<PlaybackState> {
 
   Future<void> next() async {
     if (state.queue.isEmpty) return;
-    if (state.queue.length == 1) {
-      await _loadAndPlayIndex(0);
-      return;
-    }
     final chosen = _upNext;
     _upNext = null;
     final index = chosen == null ? -1 : state.queue.indexOf(chosen);
     if (index >= 0 && index != state.currentIndex) {
       await _loadAndPlayIndex(index);
+      return;
+    }
+
+    // Automatically fetch the next page when reaching the end of a paginated Ximalaya album.
+    if (state.repeatMode != PlaybackRepeatMode.shuffle &&
+        state.currentIndex + 1 >= state.queue.length &&
+        _albumContinuation != null &&
+        state.queue.length < _albumContinuation!.totalCount) {
+      final cont = _albumContinuation!;
+      final command = _command;
+      try {
+        final nextDetail = await ref
+            .read(ximalayaClientProvider)
+            .fetchAlbumPage(
+              cont.albumId,
+              page: cont.nextPage,
+              pageSize: cont.pageSize,
+              ascending: cont.ascending,
+            );
+        if (!ref.mounted || command != _command) return;
+        final existing = state.queue.toSet();
+        final fresh = [
+          for (final t in nextDetail.tracks)
+            if (!existing.contains(t)) t,
+        ];
+        if (fresh.isNotEmpty) {
+          final merged = List<Track>.unmodifiable([...state.queue, ...fresh]);
+          _albumContinuation = merged.length < nextDetail.effectiveTotalCount
+              ? (
+                  albumId: cont.albumId,
+                  totalCount: nextDetail.effectiveTotalCount,
+                  nextPage: cont.nextPage + 1,
+                  pageSize: cont.pageSize,
+                  ascending: cont.ascending,
+                )
+              : null;
+          await _loadAndPlayIndex(state.currentIndex + 1, queue: merged);
+          return;
+        } else {
+          _albumContinuation = null;
+        }
+      } catch (_) {
+        // Fall through to standard wrap-around if page fetch fails.
+      }
+    }
+
+    if (state.queue.length == 1) {
+      await _loadAndPlayIndex(0);
       return;
     }
     int nextIndex;
@@ -734,10 +1082,47 @@ class PlayerController extends Notifier<PlaybackState> {
   }
 
   void _handleTrackCompleted() {
+    final finishedTrack = state.currentTrack;
+    final wasTrial = state.streamInfo?.isTrial == true;
+    if (finishedTrack != null &&
+        finishedTrack.platform == MusicPlatformId.ximalaya) {
+      _flushCurrentProgress(syncCloud: true, completed: !wasTrial);
+      if (wasTrial) {
+        // Check if next episode is also a restricted paid episode without登录/授权
+        final nextIdx = state.currentIndex + 1;
+        if (nextIdx >= state.queue.length ||
+            (state.queue[nextIdx].isPaid &&
+                !state.queue[nextIdx].isFree &&
+                !ref.read(ximalayaClientProvider).hasLoginCookie)) {
+          final needsLogin = !ref.read(ximalayaClientProvider).hasLoginCookie;
+          final msg = needsLogin
+              ? '本集试听已结束，登录喜马拉雅 VIP 或已购账号收听完整内容'
+              : '本集试听已结束，后续章节需喜马拉雅会员或购买权限';
+          _session?.dispose();
+          _session = null;
+          timeline.setPlaying(false);
+          state = state.copyWith(
+            isPlaying: false,
+            playWhenReady: false,
+            errorMessage: msg,
+            requiresXimalayaLogin: needsLogin,
+          );
+          showFlowBanner(msg, level: BannerLevel.warning);
+          return;
+        }
+      }
+    }
+
     if (_upNext == null &&
         state.repeatMode == PlaybackRepeatMode.repeatOne &&
         state.currentIndex >= 0) {
-      unawaited(_loadAndPlayIndex(state.currentIndex));
+      unawaited(
+        _loadAndPlayIndex(
+          state.currentIndex,
+          startAt: Duration.zero,
+          useSavedResume: false,
+        ),
+      );
     } else {
       unawaited(next());
     }
@@ -760,9 +1145,9 @@ class PlayerController extends Notifier<PlaybackState> {
   }
 
   Future<void> toggleLike(Track track) async {
-    final exists = state.likedTracks.any((t) => t.id == track.id);
+    final exists = state.likedTracks.contains(track);
     final updated = exists
-        ? state.likedTracks.where((t) => t.id != track.id).toList()
+        ? state.likedTracks.where((t) => t != track).toList()
         : <Track>[track, ...state.likedTracks];
     state = state.copyWith(likedTracks: List<Track>.unmodifiable(updated));
     await _saveTrackList(_kLikedKey, updated);
@@ -771,8 +1156,8 @@ class PlayerController extends Notifier<PlaybackState> {
   void _recordRecentPlay(Track track) {
     final updated = <Track>[
       track,
-      ...state.recentTracks.where((t) => t.id != track.id),
-    ].take(120).toList();
+      ...state.recentTracks.where((t) => t != track),
+    ].take(160).toList();
     state = state.copyWith(recentTracks: List<Track>.unmodifiable(updated));
     unawaited(_saveTrackList(_kRecentKey, updated));
   }
@@ -781,7 +1166,7 @@ class PlayerController extends Notifier<PlaybackState> {
     try {
       final prepared = await ArtworkPaletteExtractor.resolve(track.coverUrl);
       if (ref.mounted &&
-          state.currentTrack?.id == track.id &&
+          state.currentTrack == track &&
           state.currentTrack?.coverUrl == track.coverUrl) {
         ref
             .read(appSettingsProvider.notifier)
@@ -790,9 +1175,21 @@ class PlayerController extends Notifier<PlaybackState> {
     } catch (_) {}
   }
 
-  Future<void> clearRecentPlays() async {
-    state = state.copyWith(recentTracks: const []);
-    await _prefs.remove(_kRecentKey);
+  Future<void> clearRecentPlays({MusicPlatformId? platform}) async {
+    if (platform == null) {
+      state = state.copyWith(recentTracks: const []);
+      await _prefs.remove(_kRecentKey);
+      return;
+    }
+    final remaining = state.recentTracks
+        .where((t) => t.platform != platform)
+        .toList(growable: false);
+    state = state.copyWith(recentTracks: List<Track>.unmodifiable(remaining));
+    if (remaining.isEmpty) {
+      await _prefs.remove(_kRecentKey);
+    } else {
+      await _saveTrackList(_kRecentKey, remaining);
+    }
   }
 
   static List<Track> _decodeTrackList(String? rawJson) {

@@ -24,13 +24,14 @@ class TrackMenu extends ConsumerWidget {
       final state = ref.read(playerControllerProvider);
       final player = ref.read(playerControllerProvider.notifier);
       final liked = state.isLiked(track);
+      final spoken = track.platform == MusicPlatformId.ximalaya;
       void add(bool next) {
         final changed = player.enqueue(track, next: next);
         showFlowBanner(
           !changed
-              ? '歌曲已在队列中'
+              ? (spoken ? '节目已在队列中' : '歌曲已在队列中')
               : next
-              ? '下一首播放「${track.name}」'
+              ? (spoken ? '下一集播放「${track.name}」' : '下一首播放「${track.name}」')
               : '已加入播放队列',
         );
       }
@@ -38,7 +39,7 @@ class TrackMenu extends ConsumerWidget {
       return [
         if (track != state.currentTrack && state.hasTrack)
           PopupMenuItem(
-            label: '下一首播放',
+            label: spoken ? '下一集播放' : '下一首播放',
             glyph: MusicGlyphs.skipNext,
             onPressed: () => add(true),
           ),
@@ -49,16 +50,16 @@ class TrackMenu extends ConsumerWidget {
             onPressed: () => add(false),
           ),
         PopupMenuItem(
-          label: liked ? '取消喜欢' : '喜欢这首歌',
+          label: liked ? '取消喜欢' : (spoken ? '喜欢这期节目' : '喜欢这首歌'),
           glyph: liked ? MusicGlyphs.heartSolid : MusicGlyphs.heart,
           onPressed: () => player.toggleLike(track),
         ),
         PopupMenuItem(
-          label: '复制歌名',
+          label: spoken ? '复制标题' : '复制歌名',
           glyph: AppGlyphs.copy,
           onPressed: () => copyToClipboard(
             '${track.name} · ${track.artistNames}',
-            toast: '已复制歌名和歌手',
+            toast: spoken ? '已复制标题和主播' : '已复制歌名和歌手',
           ),
         ),
         if (queueIndex case final index? when index != state.currentIndex)

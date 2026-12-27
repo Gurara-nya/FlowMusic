@@ -531,6 +531,7 @@ class NeteaseClient implements MusicProvider {
     ];
   }
 
+  @override
   Future<List<PlaylistSummary>> fetchCategoryPlaylists({
     String category = '全部',
     int limit = 24,
@@ -781,6 +782,14 @@ class NeteaseClient implements MusicProvider {
       isAlbum: true,
     );
   }
+
+  @override
+  Future<CollectionDetailData> fetchAlbumPage(
+    int albumId, {
+    int page = 1,
+    int pageSize = 30,
+    bool ascending = true,
+  }) => fetchAlbumDetail(albumId);
 
   // ---------------------------------------------------------------------------
   // Stream Resolution, Multi-Source Lyrics & Comments

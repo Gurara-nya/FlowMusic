@@ -1,88 +1,73 @@
-import 'package:flowmusic/core/spoken/ximalaya_site.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flowmusic/app/shell.dart';
+import 'package:flowmusic/core/models/music_models.dart';
+import 'package:flowmusic/core/player/player_controller.dart';
+import 'package:flowmusic/core/spoken/source.dart';
+import 'package:flowmusic/ui/ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'flow_test_app.dart';
+
 void main() {
-  test('only HTTPS pages on the official player and sign-in hosts open', () {
-    expect(XmSite.allows(XmSite.login), true);
-    expect(XmSite.allows(XmSite.subscriptions), true);
-    for (final url in [
-      'http://www.ximalaya.com/sound/1',
-      'https://www.ximalaya.com.evil.test/',
-      'https://www.ximalaya.com@elsewhere.example/',
-      'https://account@www.ximalaya.com/sound/1',
-      'https://passport.ximalaya.com:1234/',
-      'javascript:alert(1)',
-      'data:text/html,test',
-      'file:///private',
-    ]) {
-      expect(XmSite.allows(Uri.parse(url)), false, reason: url);
-    }
-    expect(XmSite.playbackPage(XmSite.login), false);
-    expect(XmSite.playbackPage(Uri.https('www.ximalaya.com', '/login')), false);
-    expect(
-      XmSite.playbackPage(Uri.https('www.ximalaya.com', '/sound/2903')),
-      true,
-    );
-  });
+  setUpAll(loadFonts);
 
-  test('only canonical public episode and album references can be saved', () {
-    final url = Uri.parse(
-      'https://m.ximalaya.com/sound/9382?fromUri=secret#fragment',
-    );
-    final ref = XmSite.reference(url)!;
-    expect(ref.id, 9382);
-    expect(ref.kind, SpokenKind.episode);
-    expect(ref.url.toString(), 'https://www.ximalaya.com/sound/9382');
-    expect(
-      XmSite.reference(Uri.parse('https://www.ximalaya.com/album/9382'))!.key,
-      isNot(ref.key),
-    );
-    expect(XmSite.reference(XmSite.login), isNull);
-    expect(XmSite.reference(XmSite.subscriptions), isNull);
-    expect(XmSite.reference(Uri.parse('https://bad.test/sound/9382')), isNull);
-    expect(
-      XmSite.reference(Uri.parse('https://www.ximalaya.com/sound/0')),
-      isNull,
-    );
-    expect(
-      XmSite.reference(Uri.parse('https://www.ximalaya.com/sound/72/path')),
-      isNull,
-    );
-  });
+  testWidgets(
+    'switching top source mounts unified UI pages smoothly, preserves separate stacks and never interrupts playback',
+    (t) async {
+      final app = await FlowTestApp.open(t);
+      final player = app.state.read(playerControllerProvider.notifier);
+      await player.playQueue(sampleTracks);
+      expect(app.state.read(playerControllerProvider).isPlaying, isTrue);
 
-  test('minimise preserves the session and new destinations are explicit', () {
-    final root = ProviderContainer();
-    addTearDown(root.dispose);
-    final portal = root.read(spokenWindowProvider.notifier);
-    expect(root.read(spokenWindowProvider).created, false);
-    portal.open(XmSite.login);
-    final revision = root.read(spokenWindowProvider).revision;
-    portal.hide();
-    expect(root.read(spokenWindowProvider).created, true);
-    expect(root.read(spokenWindowProvider).visible, false);
-    portal.show();
-    expect(root.read(spokenWindowProvider).revision, revision);
-    portal.open(XmSite.subscriptions);
-    expect(root.read(spokenWindowProvider).revision, revision + 1);
-    portal.open(Uri.parse('https://unrelated.example'));
-    expect(root.read(spokenWindowProvider).request, XmSite.subscriptions);
-    portal.close();
-    expect(root.read(spokenWindowProvider).created, false);
-  });
+      // Open a NetEase collection detail on Home tab
+      await t.tap(find.text(samplePlaylists.first.name).first);
+      await app.run(820);
+      expect(FlowShell.isStacked(FlowTab.home, FlowSource.music), isTrue);
+      app.forget();
 
-  test(
-    'layout never redirects a login or a personal page to the mobile homepage',
-    () {
-      for (final url in [XmSite.login, XmSite.subscriptions]) {
-        expect(XmSite.canChangeLayout(url), false);
-        expect(XmSite.forLayout(url, mobile: true), url);
-      }
-      final keyword = XmSite.search('播客 / 讲座');
-      final page = XmSite.forLayout(keyword, mobile: true);
-      expect(page.host, 'm.ximalaya.com');
-      expect(page.pathSegments.last, '播客 / 讲座');
-      expect(XmSite.forLayout(page, mobile: false), keyword);
+      // Switch top source to Ximalaya: playback continues & Ximalaya Home renders unified shelves
+      await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
+      await app.run(860);
+      app.expectSmooth('switch source to Ximalaya');
+
+      expect(app.state.read(playerControllerProvider).isPlaying, isTrue);
+      expect(
+        app.state.read(playerControllerProvider).currentTrack?.platform,
+        MusicPlatformId.netease,
+      );
+      expect(FlowShell.isStacked(FlowTab.home, FlowSource.spoken), isFalse);
+      expect(find.text('热门专辑'), findsOneWidget);
+      expect(find.text('喜马拉雅排行榜'), findsOneWidget);
+      expect(find.text(sampleSpokenAlbums.first.name), findsWidgets);
+
+      // Open Ximalaya Explore tab and test real-time search -> dual tabs with 专辑 default
+      await app.go(FlowTab.explore);
+      expect(find.text('有声书'), findsOneWidget);
+      expect(find.text('相声评书'), findsOneWidget);
+
+      await t.tap(
+        find
+            .byWidgetPredicate(
+              (w) => w is GlyphIcon && w.glyph == Glyphs.search,
+            )
+            .hitTestable()
+            .first,
+      );
+      await app.run(600);
+      await t.enterText(find.byType(EditableText).first, '深空');
+      await app.run(750);
+
+      expect(find.textContaining('专辑 (2)'), findsOneWidget);
+      expect(find.textContaining('声音 (3)'), findsOneWidget);
+      expect(find.text('深空纪元有声剧'), findsWidgets);
+
+      // Switch back to NetEase on Home tab -> previous NetEase detail stack is still intact!
+      await app.go(FlowTab.home);
+      await app.state.read(flowSourceProvider.notifier).select(FlowSource.music);
+      await app.run(860);
+      expect(FlowShell.isStacked(FlowTab.home, FlowSource.music), isTrue);
+
+      await app.close();
     },
   );
 }
