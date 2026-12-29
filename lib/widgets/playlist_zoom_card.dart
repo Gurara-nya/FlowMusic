@@ -316,11 +316,13 @@ class PlaylistShelf extends StatelessWidget {
     required this.inset,
     this.empty,
     this.placeholder,
+    this.contentKey,
   });
   final List<PlaylistSummary> items;
   final double inset;
   final Widget? empty;
   final Widget? placeholder;
+  final Object? contentKey;
 
   // Reserve the same number of columns for loading, short responses and
   // later refreshes. A small result should never push the next shelf down.
@@ -342,10 +344,11 @@ class PlaylistShelf extends StatelessWidget {
           height: side + 9 + MediaQuery.textScalerOf(context).scale(21),
           child: SpringSwap(
             resizes: false,
+            fadeThrough: contentKey != null,
             child: waiting && empty != null
                 ? empty!
                 : Padding(
-                    key: ValueKey(waiting),
+                    key: ValueKey((waiting, contentKey)),
                     padding: EdgeInsets.symmetric(horizontal: inset),
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,

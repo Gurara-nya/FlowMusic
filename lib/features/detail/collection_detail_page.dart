@@ -7,16 +7,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:prism_ui/sliver_list/super_sliver_list.dart';
 
 import '../../app/routes.dart';
+import '../../app/shell.dart';
 import '../../core/library/saved_collections.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/listening_progress.dart';
 import '../../core/player/player_controller.dart';
+import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
 import '../../design_system/artwork_palette.dart';
 import '../../ui/ui.dart';
 import '../../widgets/expandable_text_card.dart';
 import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/track_menu.dart';
+import '../explore/explore_page.dart';
 import '../library/library_page.dart';
 import 'anchor_detail_page.dart';
 
@@ -80,6 +83,7 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
   static const int _xmPageSize = 30;
 
   CollectionDetailData? _detail;
+  List<PlaylistSummary> _similarAlbums = const [];
   bool _loading = true;
   bool _loadingMore = false;
   bool _ascending = true;
@@ -191,6 +195,9 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
         _animateAppendedRows = true;
       });
       _extractPalette(_sleeve);
+      if (_isXimalayaRemote && startPage == 1 && _similarAlbums.isEmpty) {
+        unawaited(_loadSimilarAlbums(loaded, request));
+      }
     } catch (e) {
       if (!mounted || request != _request) return;
       if (_detail != null) {
@@ -307,8 +314,9 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
       }
     }
 
-    // Fallback: play a direct Track reference immediately at the saved offset.
-    await controller.playQueue([
+    // Fallback: play immediately at the saved offset while hydrating the full
+    // album episode queue + pagination continuation in the background.
+    await controller.resumeSpokenEpisode(
       Track(
         id: resume.trackId,
         name: resume.trackTitle.isEmpty ? detail.title : resume.trackTitle,
@@ -323,7 +331,9 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
         platform: MusicPlatformId.ximalaya,
         orderNo: resume.orderNo,
       ),
-    ], initialPosition: Duration(milliseconds: resume.positionMs));
+      initialPosition: Duration(milliseconds: resume.positionMs),
+      albumId: detail.id,
+    );
   }
 
   Future<void> _refreshCollection() async {
@@ -347,6 +357,47 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     await _loadData(startPage: _activeRangeStartPage, ascending: _ascending);
   }
 
+  Future<void> _loadSimilarAlbums(
+    CollectionDetailData loaded,
+    int request,
+  ) async {
+    try {
+      final provider = ref.read(musicProviderByIdProvider(_platform));
+      final candidates = await provider.fetchSimilarAlbums(
+        loaded.id,
+        title: loaded.title,
+        tags: loaded.tags,
+        limit: 10,
+      );
+      if (!mounted || request != _request || candidates.isEmpty) return;
+      final excluded = {
+        loaded.id,
+        for (final r in loaded.relatedAlbums) r.id,
+      };
+      final unique = [
+        for (final a in candidates)
+          if (excluded.add(a.id)) a,
+      ];
+      if (unique.isNotEmpty) {
+        setState(() => _similarAlbums = unique);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openTagInExplore(String tag) async {
+    final notifier = ref.read(exploreNavigationIntentProvider.notifier);
+    if (XimalayaClient.exploreCategories.contains(tag)) {
+      notifier.openCategory(tag);
+    } else {
+      notifier.openSearch(tag);
+    }
+    if (ref.read(flowTabProvider) == FlowTab.explore) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+    } else {
+      ref.read(flowTabProvider.notifier).select(FlowTab.explore);
+    }
+  }
+
   Future<void> _extractPalette(String? coverUrl) async {
     final res = await ArtworkPaletteExtractor.resolve(coverUrl);
     if (!mounted) return;
@@ -368,11 +419,22 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     final isDark = colorScheme.brightness == Brightness.dark;
 
     final local = widget.preloadedDetail;
+    final spokenCloudHistory = (local?.id == -12)
+        ? (ref.watch(ximalayaCloudHistoryProvider).value ??
+              const <XimalayaCloudHistoryEntry>[])
+        : const <XimalayaCloudHistoryEntry>[];
     final currentTracks = switch (local?.id) {
       -1 => playback.likedFor(MusicPlatformId.netease),
       -2 => playback.recentFor(MusicPlatformId.netease),
       -11 => playback.likedFor(MusicPlatformId.ximalaya),
-      -12 => playback.recentFor(MusicPlatformId.ximalaya),
+      -12 => [
+        for (final item in mergeSpokenHistory(
+          cloud: spokenCloudHistory,
+          localRecent: playback.recentFor(MusicPlatformId.ximalaya),
+          progress: progress ?? const ListeningProgressState(),
+        ))
+          item.track,
+      ],
       _ => null,
     };
     final detail = local == null || currentTracks == null
@@ -380,7 +442,9 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
         : CollectionDetailData(
             id: local.id,
             title: local.title,
-            subtitle: '本机记录 · ${currentTracks.length} ${isSpoken ? "集" : "首"}',
+            subtitle: local.id == -12 && spokenCloudHistory.isNotEmpty
+                ? '云端与本机记录 · ${currentTracks.length} 集'
+                : '本机记录 · ${currentTracks.length} ${isSpoken ? "集" : "首"}',
             coverUrl: currentTracks.firstOrNull?.coverUrl ?? local.coverUrl,
             tracks: currentTracks,
             platform: platform,
@@ -556,7 +620,11 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
             listPad,
             0,
             listPad,
-            (canLoadMore || detail.relatedAlbums.isNotEmpty) ? 12 : bottomPad,
+            (canLoadMore ||
+                    detail.relatedAlbums.isNotEmpty ||
+                    _similarAlbums.isNotEmpty)
+                ? 12
+                : bottomPad,
           ),
           sliver: SuperSliverList(
             extentEstimation: (index, _) => 62.0,
@@ -573,6 +641,12 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                 progress: prog,
                 onLike: () => controller.toggleLike(track),
                 onPlay: () {
+                  if (widget.preloadedDetail?.id == -12 &&
+                      track.platform == MusicPlatformId.ximalaya &&
+                      track.album.id > 0) {
+                    controller.resumeSpokenEpisode(track);
+                    return;
+                  }
                   final position = identical(tracks, detail.tracks)
                       ? index
                       : detail.tracks.indexOf(track);
@@ -612,7 +686,9 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
               listPad,
               4,
               listPad,
-              detail.relatedAlbums.isNotEmpty ? 18 : bottomPad,
+              (detail.relatedAlbums.isNotEmpty || _similarAlbums.isNotEmpty)
+                  ? 18
+                  : bottomPad,
             ),
             sliver: SliverToBoxAdapter(
               child: Center(
@@ -641,10 +717,32 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
             ),
           ),
           SliverPadding(
-            padding: EdgeInsets.only(bottom: bottomPad),
+            padding: EdgeInsets.only(
+              bottom: _similarAlbums.isNotEmpty ? 16 : bottomPad,
+            ),
             sliver: SliverToBoxAdapter(
               child: PlaylistShelf(
                 items: detail.relatedAlbums,
+                inset: listPad,
+              ),
+            ),
+          ),
+        ],
+        if (_similarAlbums.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(listPad, 8, listPad, 10),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '相似好书推荐',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.only(bottom: bottomPad),
+            sliver: SliverToBoxAdapter(
+              child: PlaylistShelf(
+                items: _similarAlbums,
                 inset: listPad,
               ),
             ),
@@ -916,7 +1014,11 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
                 ),
               if (detail.updateDate != null && detail.updateDate!.isNotEmpty)
                 _MetaBadgeChip(label: '更新 ${detail.updateDate}'),
-              for (final tag in detail.tags.take(5)) _MetaBadgeChip(label: tag),
+              for (final tag in detail.tags.take(5))
+                _MetaBadgeChip(
+                  label: tag,
+                  onTap: isSpoken ? () => _openTagInExplore(tag) : null,
+                ),
             ],
           ),
         ],
@@ -1042,25 +1144,38 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
 }
 
 class _MetaBadgeChip extends StatelessWidget {
-  const _MetaBadgeChip({required this.label});
+  const _MetaBadgeChip({required this.label, this.onTap});
   final String label;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final cs = context.colorScheme;
-    return DecoratedBox(
-      decoration: ShapeDecoration(
-        color: cs.primary.withValues(alpha: 0.10),
-        shape: AppShape.full,
+    final body = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      child: Text(
+        label,
+        style: AppTextStyle.caption2
+            .of(context, emphasized: true)
+            .copyWith(color: cs.primary),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-        child: Text(
-          label,
-          style: AppTextStyle.caption2
-              .of(context, emphasized: true)
-              .copyWith(color: cs.primary),
+    );
+    if (onTap == null) {
+      return DecoratedBox(
+        decoration: ShapeDecoration(
+          color: cs.primary.withValues(alpha: 0.10),
+          shape: AppShape.full,
         ),
+        child: body,
+      );
+    }
+    return LiftedPress(
+      child: PressSurface(
+        key: ValueKey('detail-tag-$label'),
+        fill: cs.primary.withValues(alpha: 0.10),
+        shape: AppShape.full,
+        onPressed: onTap,
+        child: body,
       ),
     );
   }

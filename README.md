@@ -2,7 +2,7 @@
 
 流光音乐是一个基于 Flutter 与 [prism_ui](https://github.com/chen08209/prism_ui) 的非官方客户端。顶部切换「网易云」与「喜马拉雅」，首页、探索、音乐库与详情页完全复用同一套光学液态玻璃界面并各自保留浏览栈，后台均通过纯 Dart 加密引擎直连并共用同一个原生播放器（网易云支持逐字歌词，喜马拉雅支持倍速、`±15s`、多分集正倒序选集、纯文本节目简介与多端断点续播）。
 
-[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.9.1/FlowMusic-1.9.1-16-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.9.1/FlowMusic-1.9.1-16-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.9.1/SHA256.txt)
+[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.10.0/FlowMusic-1.10.0-17-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.10.0/FlowMusic-1.10.0-17-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.10.0/SHA256.txt)
 
 <p align="center"><img src="design/flow-v7/home.png" width="30%" alt="推荐与播放条"> <img src="design/flow-v7/lyrics.png" width="30%" alt="逐字歌词"> <img src="design/flow-v7/spoken.png" width="30%" alt="喜马拉雅入口"></p>
 

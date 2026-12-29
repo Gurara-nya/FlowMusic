@@ -46,6 +46,9 @@ class XimalayaCloudHistoryEntry {
     required this.breakSecond,
     required this.updatedAtMs,
     this.coverUrl,
+    this.periodGroup = 'earlier',
+    this.orderNo,
+    this.isPaid = false,
   });
 
   final int trackId;
@@ -57,6 +60,48 @@ class XimalayaCloudHistoryEntry {
   final int breakSecond;
   final int updatedAtMs;
   final String? coverUrl;
+
+  /// 'today', 'yesterday', or 'earlier'
+  final String periodGroup;
+  final int? orderNo;
+  final bool isPaid;
+
+  String get periodLabel => switch (periodGroup) {
+    'today' => '今天',
+    'yesterday' => '昨天',
+    _ => '更早',
+  };
+
+  double get ratio =>
+      durationSec <= 0 ? 0.0 : (breakSecond / durationSec).clamp(0.0, 1.0);
+
+  bool get completed => durationSec > 20 && breakSecond >= durationSec - 5;
+
+  String get formattedBreakPosition => formatClockSeconds(breakSecond);
+
+  Duration get resumePosition {
+    if (completed || breakSecond < 3) return Duration.zero;
+    return Duration(seconds: breakSecond);
+  }
+
+  Track toTrack() => Track(
+    id: trackId,
+    name: trackTitle,
+    artists: [ArtistRef(id: 0, name: anchorName)],
+    album: AlbumRef(
+      id: albumId,
+      name: albumTitle,
+      coverUrl: coverUrl,
+      artistName: anchorName,
+      platform: MusicPlatformId.ximalaya,
+    ),
+    durationMs: max(0, durationSec) * 1000,
+    platform: MusicPlatformId.ximalaya,
+    orderNo: orderNo,
+    isPaid: isPaid,
+    isFree: !isPaid,
+    breakSecond: breakSecond > 0 ? breakSecond : null,
+  );
 }
 
 /// Pure-Dart Ximalaya client implementing [MusicProvider].
@@ -76,7 +121,6 @@ class XimalayaClient implements MusicProvider {
   static const List<String> exploreCategories = [
     '全部',
     '有声书',
-    '播客',
     '广播剧',
     '相声评书',
     '历史',
@@ -87,6 +131,7 @@ class XimalayaClient implements MusicProvider {
     '个人成长',
     '情感生活',
     '儿童',
+    '播客',
     '影视',
     '娱乐',
     '二次元',
@@ -94,10 +139,15 @@ class XimalayaClient implements MusicProvider {
     '戏曲',
     '健康养生',
     '法律课堂',
+    '头条',
+    '段子',
+    '粤语',
+    '旅游',
   ];
 
   static const Map<String, int> _categoryIds = {
     '头条': 1,
+    '音乐': 2,
     '有声书': 3,
     '娱乐': 4,
     '外语': 5,
@@ -107,18 +157,54 @@ class XimalayaClient implements MusicProvider {
     '历史': 9,
     '情感': 10,
     '情感生活': 10,
+    '相声': 12,
     '相声评书': 12,
     '个人成长': 13,
     '广播剧': 15,
     '戏曲': 16,
+    '教育培训': 17,
     '科技': 18,
     'IT科技': 18,
+    '汽车': 21,
+    '旅游': 22,
     '影视': 23,
     '二次元': 24,
+    '时尚生活': 31,
     '人文': 39,
     '粤语': 44,
     '段子': 48,
     '法律课堂': 50,
+  };
+
+  static const Map<String, String> _categoryPinyins = {
+    '头条': 'toutiao',
+    '音乐': 'yinyue',
+    '有声书': 'youshengshu',
+    '娱乐': 'yule',
+    '外语': 'waiyu',
+    '儿童': 'ertong',
+    '健康养生': 'jiankang',
+    '商业财经': 'shangye',
+    '历史': 'lishi',
+    '情感': 'qinggan',
+    '情感生活': 'qinggan',
+    '相声': 'xiangsheng',
+    '相声评书': 'xiangsheng',
+    '个人成长': 'gerenchengzhang',
+    '广播剧': 'guangbojv',
+    '戏曲': 'xiqu',
+    '教育培训': 'jiaoyupeixun',
+    '科技': 'keji',
+    'IT科技': 'keji',
+    '汽车': 'qiche',
+    '旅游': 'lvyou',
+    '影视': 'yingshi',
+    '二次元': 'erciyuan',
+    '时尚生活': 'shishang',
+    '人文': 'renwen',
+    '粤语': 'yueyu',
+    '段子': 'duanzi',
+    '法律课堂': 'falvketang',
   };
 
   static const List<(int, String)> categorySorts = [
@@ -132,6 +218,23 @@ class XimalayaClient implements MusicProvider {
     ('rise', '飙升榜'),
     ('new', '新品榜'),
     ('free', '免费榜'),
+  ];
+
+  static const List<(String, String)> rankCategories = [
+    ('all', '总榜'),
+    ('youshengshu', '有声书'),
+    ('xiangsheng', '相声评书'),
+    ('renwen', '人文'),
+    ('lishi', '历史'),
+    ('guangbojv', '广播剧'),
+    ('shangye', '商业财经'),
+    ('ertong', '儿童'),
+  ];
+
+  static const List<(String, String)> searchConditions = [
+    ('relation', '综合'),
+    ('play', '最多播放'),
+    ('recent', '最近更新'),
   ];
 
   static const String _desktopUserAgent =
@@ -155,6 +258,7 @@ class XimalayaClient implements MusicProvider {
   final Map<String, String> _cookies = {};
   final Map<int, String> _introCache = {};
   final Map<int, String> _episodeRichIntroCache = {};
+  final Map<(String, String), XimalayaCategoryMetadata> _categoryMetaCache = {};
 
   int? _serverOffsetMs;
   int _lastTimeSyncLocalMs = 0;
@@ -553,44 +657,76 @@ class XimalayaClient implements MusicProvider {
     }
   }
 
-  Future<List<XimalayaCloudHistoryEntry>> fetchCloudPlayHistory() async {
+  Future<List<XimalayaCloudHistoryEntry>> fetchCloudPlayHistory({
+    int page = 1,
+    int pageSize = 50,
+  }) async {
     if (!hasLoginCookie) return const [];
     try {
+      final url = page <= 1
+          ? 'https://www.ximalaya.com/revision/track/history/listen'
+          : 'https://www.ximalaya.com/revision/track/history/listen?pageNum=$page&pageSize=$pageSize';
       final json = await _getWebJson(
-        'https://www.ximalaya.com/revision/track/history/listen',
+        url,
         referer: 'https://www.ximalaya.com/my/listened',
       );
       if (_asInt(json['ret']) != 200 || json['data'] is! Map<String, dynamic>) {
         return const [];
       }
       final data = json['data'] as Map<String, dynamic>;
-      final combined = <Map<String, dynamic>>[
-        ...?((data['today'] as List?)?.whereType<Map<String, dynamic>>()),
-        ...?((data['yesterday'] as List?)?.whereType<Map<String, dynamic>>()),
-        ...?((data['earlier'] as List?)?.whereType<Map<String, dynamic>>()),
-      ];
+      final seen = <int>{};
       final out = <XimalayaCloudHistoryEntry>[];
-      for (final row in combined) {
-        final trackId = _asInt(row['childId'] ?? row['trackId']);
-        final albumId = _asInt(row['itemId'] ?? row['albumId']);
-        if (trackId <= 0) continue;
-        out.add(
-          XimalayaCloudHistoryEntry(
-            trackId: trackId,
-            albumId: albumId,
-            trackTitle: (row['childTitle'] ?? row['trackTitle'] ?? '有声单集')
-                .toString(),
-            albumTitle: (row['itemTitle'] ?? row['albumName'] ?? '喜马拉雅')
-                .toString(),
-            anchorName: (row['userName'] ?? row['anchorName'] ?? '喜马拉雅主播')
-                .toString(),
-            durationSec: _asInt(row['length'] ?? row['duration']),
-            breakSecond: _asInt(row['breakSecond']),
-            updatedAtMs: _asInt(row['startedAt'] ?? row['endedAt']),
-            coverUrl: normalizeXimalayaImage(
-              row['itemCoverUrl'] ?? row['trackCover'],
+
+      void absorbBucket(Object? rawList, String periodGroup) {
+        if (rawList is! List) return;
+        for (final row in rawList.whereType<Map<String, dynamic>>()) {
+          final trackId = _asInt(row['childId'] ?? row['trackId'] ?? row['id']);
+          if (trackId <= 0 || !seen.add(trackId)) continue;
+          final albumId = _asInt(row['itemId'] ?? row['albumId']);
+          final breakSec = _asInt(row['breakSecond'] ?? row['playSecond']);
+          final durSec = _asInt(row['length'] ?? row['duration']);
+          out.add(
+            XimalayaCloudHistoryEntry(
+              trackId: trackId,
+              albumId: albumId,
+              trackTitle: _stripHtml(
+                (row['childTitle'] ?? row['trackTitle'] ?? row['title'] ?? '有声单集')
+                    .toString(),
+              ),
+              albumTitle: _stripHtml(
+                (row['itemTitle'] ?? row['albumName'] ?? row['albumTitle'] ?? '喜马拉雅')
+                    .toString(),
+              ),
+              anchorName: _stripHtml(
+                (row['userName'] ?? row['anchorName'] ?? row['nickname'] ?? '喜马拉雅主播')
+                    .toString(),
+              ),
+              durationSec: durSec,
+              breakSecond: breakSec,
+              updatedAtMs: _asInt(
+                row['endedAt'] ?? row['startedAt'] ?? row['updatedAt'],
+              ),
+              coverUrl: normalizeXimalayaImage(
+                row['itemCoverUrl'] ??
+                    row['albumCoverUrl'] ??
+                    row['trackCover'] ??
+                    row['coverPath'],
+              ),
+              periodGroup: periodGroup,
+              orderNo: _asNullableInt(row['orderNo'] ?? row['index']),
+              isPaid: row['isPaid'] == true,
             ),
-          ),
+          );
+        }
+      }
+
+      absorbBucket(data['today'], 'today');
+      absorbBucket(data['yesterday'], 'yesterday');
+      absorbBucket(data['earlier'], 'earlier');
+      if (out.isEmpty) {
+        absorbBucket(
+          data['history'] ?? data['list'] ?? data['records'],
+          'earlier',
         );
       }
       return out;
@@ -657,10 +793,17 @@ class XimalayaClient implements MusicProvider {
   @override
   Future<List<PlaylistSummary>> fetchRecommendedPlaylists({
     int limit = 18,
+  }) => fetchRecommendedPlaylistsPage(limit: limit, page: 1);
+
+  @override
+  Future<List<PlaylistSummary>> fetchRecommendedPlaylistsPage({
+    int limit = 18,
+    int page = 1,
   }) async {
+    final safePage = max(1, page);
     try {
       final json = await _getWebJson(
-        'https://www.ximalaya.com/revision/explore/guessYouLike?pageNum=1&pageSize=$limit',
+        'https://www.ximalaya.com/revision/explore/guessYouLike?pageNum=$safePage&pageSize=$limit',
       );
       final list =
           (json['data'] as Map<String, dynamic>?)?['recommendInfoList']
@@ -680,6 +823,7 @@ class XimalayaClient implements MusicProvider {
       try {
         final json = await _getCustomApi('/recommend/albums', {
           'limit': '$limit',
+          'page': '$safePage',
         });
         final list = json['result'] as List? ?? json['albums'] as List?;
         if (list != null) {
@@ -691,7 +835,79 @@ class XimalayaClient implements MusicProvider {
       } catch (_) {}
     }
 
-    return fetchCategoryPlaylists(category: '有声书', limit: limit);
+    return fetchCategoryPlaylists(
+      category: '有声书',
+      limit: limit,
+      offset: (safePage - 1) * limit,
+    );
+  }
+
+  /// Fetches multi-channel curated recommendation shelves (`有声书`, `相声评书`,
+  /// `人文`, `历史`, `儿童`, `情感生活`, `IT科技`) from Ximalaya's mobile index feed.
+  Future<List<XimalayaHomeChannelSection>> fetchHomeCuratedChannels() async {
+    try {
+      final resp = await _http
+          .get(
+            Uri.parse(
+              'https://m.ximalaya.com/m-revision/page/index/queryIndexTabContent?moduleKey=tuijian',
+            ),
+            headers: {
+              'User-Agent': _desktopUserAgent,
+              'Referer': 'https://m.ximalaya.com/',
+            },
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode >= 400) return const [];
+      final json = await _decodeJson(resp.bodyBytes);
+      final content =
+          (json['data'] as Map<String, dynamic>?)?['moduleContent']
+              as Map<String, dynamic>?;
+      final rawRanks = content?['moduleRankDatas'] as List?;
+      if (rawRanks == null || rawRanks.isEmpty) return const [];
+
+      const titleToCategory = <String, String>{
+        '有声书': '有声书',
+        '相声': '相声评书',
+        '相声评书': '相声评书',
+        '儿童': '儿童',
+        '人文': '人文',
+        '历史': '历史',
+        '情感': '情感生活',
+        '情感生活': '情感生活',
+        'IT科技': 'IT科技',
+        '商业财经': '商业财经',
+        '广播剧': '广播剧',
+      };
+
+      final sections = <XimalayaHomeChannelSection>[];
+      for (final raw in rawRanks.whereType<Map<String, dynamic>>()) {
+        final rawTitle = _stripHtml((raw['title'] ?? '').toString());
+        if (rawTitle.isEmpty || rawTitle == '音乐') continue;
+        final categoryName = titleToCategory[rawTitle] ?? rawTitle;
+        final list =
+            (raw['rankingContentInfoList']
+                    as Map<String, dynamic>?)?['rankModuleInfoList']
+                as List?;
+        if (list == null || list.isEmpty) continue;
+        final albums = <PlaylistSummary>[];
+        for (final row in list.whereType<Map<String, dynamic>>()) {
+          final parsed = _summaryFromRankRow(row, isChart: false);
+          if (parsed != null) albums.add(parsed);
+        }
+        if (albums.isEmpty) continue;
+        sections.add(
+          XimalayaHomeChannelSection(
+            title: '$categoryName精选',
+            categoryName: categoryName,
+            categoryId: _categoryIds[categoryName],
+            albums: albums,
+          ),
+        );
+      }
+      return sections;
+    } catch (_) {
+      return const [];
+    }
   }
 
   @override
@@ -776,41 +992,8 @@ class XimalayaClient implements MusicProvider {
       if (list != null && list.isNotEmpty) {
         final out = <PlaylistSummary>[];
         for (final row in list.whereType<Map<String, dynamic>>()) {
-          final info = row['albumInfo'] as Map<String, dynamic>? ?? row;
-          final stat = row['statCountInfo'] as Map<String, dynamic>?;
-          final anchor = row['anchorInfo'] as Map<String, dynamic>?;
-          final id = _asInt(info['id'] ?? row['id']);
-          if (id <= 0) continue;
-          final isPaid = info['isPaid'] == true;
-          final isVip =
-              _asInt(info['vipType']) > 0 ||
-              _asInt(info['vipFreeType']) > 0 ||
-              info['isVipFree'] == true;
-          out.add(
-            PlaylistSummary(
-              id: id,
-              name: _stripHtml((info['title'] ?? '热门榜单专辑').toString()),
-              coverUrl: normalizeXimalayaImage(
-                info['cover'] ?? info['albumCoverPath'],
-              ),
-              trackCount: _asInt(
-                stat?['trackCount'] ?? info['trackCount'] ?? row['trackCount'],
-              ),
-              playCount: _asInt(stat?['playCount'] ?? info['playCount']),
-              creatorName: anchor?['nickName']?.toString() ??
-                  info['anchorName']?.toString(),
-              anchorUid: _asNullableInt(anchor?['id'] ?? info['anchorUid']),
-              description: _stripHtml(
-                (info['salePoint'] ?? info['shortIntro'] ?? '').toString(),
-              ),
-              isFinished: _parseFinished(info['isFinished']),
-              isPaid: isPaid,
-              isVip: isVip,
-              isChart: true,
-              isAlbum: true,
-              platform: MusicPlatformId.ximalaya,
-            ),
-          );
+          final parsed = _summaryFromRankRow(row, isChart: true);
+          if (parsed != null) out.add(parsed);
           if (out.length >= limit) break;
         }
         return out;
@@ -819,11 +1002,58 @@ class XimalayaClient implements MusicProvider {
     return const [];
   }
 
+  PlaylistSummary? _summaryFromRankRow(
+    Map<String, dynamic> row, {
+    required bool isChart,
+  }) {
+    final info = row['albumInfo'] as Map<String, dynamic>? ?? row;
+    final stat = row['statCountInfo'] as Map<String, dynamic>?;
+    final anchor = row['anchorInfo'] as Map<String, dynamic>?;
+    final id = _asInt(info['id'] ?? row['id']);
+    if (id <= 0) return null;
+    final isPaid = info['isPaid'] == true;
+    final isVip =
+        _asInt(info['vipType']) > 0 ||
+        _asInt(info['vipFreeType']) > 0 ||
+        info['isVipFree'] == true;
+    return PlaylistSummary(
+      id: id,
+      name: _stripHtml((info['title'] ?? '热门榜单专辑').toString()),
+      coverUrl: normalizeXimalayaImage(
+        info['cover'] ?? info['albumCoverPath'],
+      ),
+      trackCount: _asInt(
+        stat?['trackCount'] ?? info['trackCount'] ?? row['trackCount'],
+      ),
+      playCount: _asInt(stat?['playCount'] ?? info['playCount']),
+      creatorName:
+          anchor?['nickName']?.toString() ?? info['anchorName']?.toString(),
+      anchorUid: _asNullableInt(anchor?['id'] ?? info['anchorUid']),
+      description: _stripHtml(
+        (info['salePoint'] ?? info['shortIntro'] ?? '').toString(),
+      ),
+      isFinished: _parseFinished(info['isFinished']),
+      isPaid: isPaid,
+      isVip: isVip,
+      isChart: isChart,
+      isAlbum: true,
+      platform: MusicPlatformId.ximalaya,
+    );
+  }
+
   @override
-  Future<List<String>> fetchHotSearchKeywords() async {
+  Future<List<String>> fetchHotSearchKeywords() =>
+      fetchHotSearchKeywordsForCategory('全部');
+
+  Future<List<String>> fetchHotSearchKeywordsForCategory(
+    String category,
+  ) async {
+    final catId = category == '全部'
+        ? -1
+        : (category == '悬疑' ? 3 : (_categoryIds[category] ?? -1));
     try {
       final json = await _getWebJson(
-        'https://search.ximalaya.com/hotWordBillboard/list/2.0?categoryId=-1&size=12',
+        'https://search.ximalaya.com/hotWordBillboard/list/2.0?categoryId=$catId&size=12',
         signed: false,
       );
       final list = json['hotWordResultList'] as List?;
@@ -837,6 +1067,10 @@ class XimalayaClient implements MusicProvider {
       }
     } catch (_) {}
 
+    if (catId != -1) {
+      return fetchHotSearchKeywordsForCategory('全部');
+    }
+
     return const [
       '三体',
       '郭德纲',
@@ -847,6 +1081,268 @@ class XimalayaClient implements MusicProvider {
       '忽左忽右',
       '罗翔说刑法',
     ];
+  }
+
+  (String? pinyin, String defaultSub) _resolveCategoryRoute(
+    String category, {
+    String subcategoryCode = '',
+  }) {
+    if (category == '悬疑') {
+      return ('youshengshu', subcategoryCode.isEmpty ? 'reci232' : subcategoryCode);
+    }
+    final pinyin = _categoryPinyins[category];
+    return (pinyin, subcategoryCode);
+  }
+
+  /// Fetches dynamic official 2nd-level subcategories, multi-dimensional
+  /// book-finder filter groups (`是否完本`, `是否付费`, `播讲形式`, etc.),
+  /// and channel hot words from `/revision/category/detailCategoryPageInfo`.
+  Future<XimalayaCategoryMetadata?> fetchCategoryMetadata(
+    String category, {
+    String subcategoryCode = '',
+  }) async {
+    if (category == '全部') return null;
+    final (pinyin, sub) = _resolveCategoryRoute(
+      category,
+      subcategoryCode: subcategoryCode,
+    );
+    if (pinyin == null) return null;
+
+    final cacheKey = (pinyin, sub);
+    final cached = _categoryMetaCache[cacheKey];
+    if (cached != null) return cached;
+
+    try {
+      final json = await _getWebJson(
+        'https://www.ximalaya.com/revision/category/detailCategoryPageInfo?category=$pinyin&subcategory=$sub',
+      );
+      final data = json['data'] as Map<String, dynamic>?;
+      if (data == null) return null;
+
+      final catMap = data['category'] as Map<String, dynamic>? ?? const {};
+      final catId = _asInt(catMap['id'], fallback: _categoryIds[category] ?? 0);
+      final displayName = _stripHtml(
+        (catMap['displayName'] ?? category).toString(),
+      );
+
+      final rawSubs = data['subcategories'] as List? ?? const [];
+      final seenSub = <String>{};
+      final subcategories = <XimalayaSubcategory>[];
+      for (final row in rawSubs.whereType<Map<String, dynamic>>()) {
+        final code = (row['code'] ?? '').toString().trim();
+        final label = _stripHtml(
+          (row['displayValue'] ?? row['displayName'] ?? '').toString(),
+        );
+        if (code.isEmpty || label.isEmpty || !seenSub.add(code)) continue;
+        subcategories.add(XimalayaSubcategory(code: code, displayName: label));
+      }
+
+      final rawMeta = data['metadata'] as List? ?? const [];
+      final parsedGroups = <XimalayaFilterGroup>[];
+      for (final g in rawMeta.whereType<Map<String, dynamic>>()) {
+        final gid = _asInt(g['id']);
+        final gName = _stripHtml((g['displayName'] ?? g['name'] ?? '').toString());
+        final vals = (g['metaValues'] ?? g['metadataValues']) as List? ?? const [];
+        if (gid <= 0 || gName.isEmpty || vals.isEmpty) continue;
+        final options = <XimalayaMetaOption>[];
+        final seenOpt = <int>{};
+        for (final v in vals.whereType<Map<String, dynamic>>()) {
+          final vid = _asInt(v['id']);
+          final vName = _stripHtml(
+            (v['displayName'] ?? v['name'] ?? '').toString(),
+          );
+          if (vid <= 0 || vName.isEmpty || !seenOpt.add(vid)) continue;
+          options.add(
+            XimalayaMetaOption(
+              groupId: gid,
+              groupName: gName,
+              id: vid,
+              displayName: vName,
+            ),
+          );
+        }
+        if (options.isNotEmpty) {
+          parsedGroups.add(
+            XimalayaFilterGroup(id: gid, name: gName, options: options),
+          );
+        }
+      }
+
+      // Order filter groups so book-finding essentials (完本/付费/播讲形式/会员畅听/题材细分) come first.
+      int priorityOf(XimalayaFilterGroup g) => switch (g.id) {
+        131 => 0, // 是否完本
+        132 => 1, // 是否付费
+        272 => 2, // 播讲形式
+        249 => 3, // 会员畅听
+        6 => 80, // 人群
+        3 => 85, // 主播
+        _ => 10, // Subcategory-specific genre / 风格 / 年代 / 类别
+      };
+      parsedGroups.sort((a, b) => priorityOf(a).compareTo(priorityOf(b)));
+
+      final rawHot = data['hotWord'] as List? ?? const [];
+      final hotWords = <String>[
+        for (final h in rawHot)
+          if (h != null && _stripHtml(h.toString()).isNotEmpty)
+            _stripHtml(h.toString()),
+      ];
+
+      final meta = XimalayaCategoryMetadata(
+        categoryId: catId,
+        pinyin: pinyin,
+        displayName: displayName,
+        subcategoryCode: sub,
+        subcategories: subcategories,
+        filterGroups: parsedGroups.take(5).toList(growable: false),
+        hotWords: hotWords,
+      );
+      if (_categoryMetaCache.length > 64) {
+        _categoryMetaCache.remove(_categoryMetaCache.keys.first);
+      }
+      _categoryMetaCache[cacheKey] = meta;
+      return meta;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Paginated multi-dimensional book-finder query backed by
+  /// `/revision/category/queryCategoryPageAlbums`.
+  Future<XimalayaCategoryPage> fetchFilteredCategoryPage({
+    required String category,
+    String subcategoryCode = '',
+    Map<int, int> metaSelections = const {},
+    int sort = 1,
+    int page = 1,
+    int pageSize = 24,
+  }) async {
+    final safePage = max(1, page);
+    final normalizedSort = sort.clamp(1, 3);
+
+    if (category == '全部') {
+      if (normalizedSort == 1) {
+        final rec = await fetchRecommendedPlaylistsPage(
+          limit: pageSize,
+          page: safePage,
+        );
+        return XimalayaCategoryPage(
+          albums: rec,
+          total: rec.length < pageSize ? safePage * pageSize : 72,
+          page: safePage,
+          pageSize: pageSize,
+        );
+      }
+      if (safePage > 1) {
+        return XimalayaCategoryPage(
+          albums: const [],
+          total: pageSize,
+          page: safePage,
+          pageSize: pageSize,
+        );
+      }
+      final cluster = normalizedSort == 2 ? 'new' : 'hotplay';
+      final ranked = await fetchRankCluster(cluster, limit: pageSize);
+      return XimalayaCategoryPage(
+        albums: ranked,
+        total: ranked.length,
+        page: 1,
+        pageSize: pageSize,
+      );
+    }
+
+    final (pinyin, sub) = _resolveCategoryRoute(
+      category,
+      subcategoryCode: subcategoryCode,
+    );
+
+    if (pinyin != null) {
+      final apiSort = switch (normalizedSort) {
+        2 => 1, // 最近更新
+        3 => 2, // 最多播放
+        _ => 0, // 综合排序
+      };
+      final metaExpr = [
+        for (final entry in metaSelections.entries)
+          if (entry.key > 0 && entry.value > 0) '${entry.key}_${entry.value}',
+      ].join('-');
+      try {
+        final uri = Uri.https(
+          'www.ximalaya.com',
+          '/revision/category/queryCategoryPageAlbums',
+          {
+            'category': pinyin,
+            'subcategory': sub,
+            'meta': metaExpr,
+            'sort': '$apiSort',
+            'page': '$safePage',
+            'perPage': '$pageSize',
+          },
+        );
+        final json = await _getWebJson(uri.toString());
+        if (_asInt(json['ret']) == 200 && json['data'] is Map<String, dynamic>) {
+          final data = json['data'] as Map<String, dynamic>;
+          final rawAlbums = data['albums'] as List? ?? const [];
+          final albums = rawAlbums
+              .whereType<Map<String, dynamic>>()
+              .map(_summaryFromExploreRow)
+              .where((a) => a.id > 0)
+              .toList();
+          return XimalayaCategoryPage(
+            albums: albums,
+            total: _asInt(data['total'], fallback: albums.length),
+            page: safePage,
+            pageSize: pageSize,
+          );
+        }
+      } catch (_) {}
+    }
+
+    // Fallback to sorted category / searchwsa for virtual categories like 播客
+    final freeOnly = metaSelections[132] == 2722;
+    final finishedOnly = metaSelections[131] == 2560;
+    if (freeOnly || finishedOnly || pinyin == null) {
+      try {
+        final condition = switch (normalizedSort) {
+          2 => 'recent',
+          3 => 'play',
+          _ => 'relation',
+        };
+        final bundle = await searchAdvanced(
+          category,
+          limit: pageSize,
+          offset: (safePage - 1) * pageSize,
+          filter: XimalayaSearchFilter(
+            condition: condition,
+            freeOnly: freeOnly,
+            finishedOnly: finishedOnly,
+            categoryId: _categoryIds[category],
+          ),
+        );
+        return XimalayaCategoryPage(
+          albums: bundle.playlists,
+          total: bundle.playlists.length < pageSize
+              ? (safePage - 1) * pageSize + bundle.playlists.length
+              : safePage * pageSize + pageSize,
+          page: safePage,
+          pageSize: pageSize,
+        );
+      } catch (_) {}
+    }
+
+    final fallback = await fetchSortedCategoryPlaylists(
+      category: category,
+      limit: pageSize,
+      offset: (safePage - 1) * pageSize,
+      sort: normalizedSort,
+    );
+    return XimalayaCategoryPage(
+      albums: fallback,
+      total: fallback.length < pageSize
+          ? (safePage - 1) * pageSize + fallback.length
+          : safePage * pageSize + pageSize,
+      page: safePage,
+      pageSize: pageSize,
+    );
   }
 
   @override
@@ -970,16 +1466,34 @@ class XimalayaClient implements MusicProvider {
     String keyword, {
     int limit = 30,
     int offset = 0,
+  }) => searchAdvanced(keyword, limit: limit, offset: offset);
+
+  /// Multi-filter book & episode search supporting sort condition
+  /// (`relation` / `play` / `recent`), free-only, finished-only, and pagination.
+  Future<SearchResultBundle> searchAdvanced(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+    XimalayaSearchFilter filter = const XimalayaSearchFilter(),
   }) async {
     final trimmed = keyword.trim();
     if (trimmed.isEmpty) return const SearchResultBundle();
     final page = (offset ~/ max(1, limit)) + 1;
 
     try {
-      final wsa = await _searchWsa(trimmed, rows: limit, page: page);
+      final wsa = await _searchWsa(
+        trimmed,
+        rows: limit,
+        page: page,
+        condition: filter.condition,
+        paidFilter: filter.freeOnly,
+        finishedOnly: filter.finishedOnly,
+        categoryId: filter.categoryId,
+      );
       if (wsa.playlists.isNotEmpty ||
           wsa.tracks.isNotEmpty ||
-          wsa.anchors.isNotEmpty) {
+          wsa.anchors.isNotEmpty ||
+          !filter.isDefault) {
         return wsa;
       }
     } catch (_) {}
@@ -1014,11 +1528,17 @@ class XimalayaClient implements MusicProvider {
               as List? ??
           const [];
 
-      final playlists = albumDocs
+      var playlists = albumDocs
           .whereType<Map<String, dynamic>>()
           .map(_summaryFromSearchAlbumDoc)
           .where((a) => a.id > 0)
           .toList();
+      if (filter.freeOnly) {
+        playlists = playlists.where((a) => !a.isPaid && !a.isVip).toList();
+      }
+      if (filter.finishedOnly) {
+        playlists = playlists.where((a) => a.isFinished == true).toList();
+      }
       final albums = playlists
           .map(
             (p) => AlbumRef(
@@ -1031,11 +1551,14 @@ class XimalayaClient implements MusicProvider {
             ),
           )
           .toList();
-      final tracks = trackDocs
+      var tracks = trackDocs
           .whereType<Map<String, dynamic>>()
           .map(_trackFromSearchDoc)
           .where((t) => t.id > 0)
           .toList();
+      if (filter.freeOnly) {
+        tracks = tracks.where((t) => !t.isPaid || t.isFree).toList();
+      }
       final anchors = userDocs
           .whereType<Map<String, dynamic>>()
           .map(_anchorFromSearchDoc)
@@ -1073,11 +1596,79 @@ class XimalayaClient implements MusicProvider {
     }
   }
 
+  /// "以书找书" — discovers similar audiobooks / shows using tags, category, or title.
+  @override
+  Future<List<PlaylistSummary>> fetchSimilarAlbums(
+    int albumId, {
+    required String title,
+    List<String> tags = const [],
+    String? categoryTitle,
+    int limit = 10,
+  }) async {
+    const ignoredTags = {
+      '付费',
+      '免费',
+      'VIP',
+      '完结',
+      '已完本',
+      '连载中',
+      '连载',
+      '单人播',
+      '双人播',
+      '多人播',
+      '有声书',
+    };
+    final meaningfulTags = [
+      for (final t in tags)
+        if (t.trim().length >= 2 && !ignoredTags.contains(t.trim())) t.trim(),
+    ];
+    final cleanTitle = title
+        .split(RegExp(r'[|｜丨（(【\[\s]+'))
+        .first
+        .trim();
+    final query = meaningfulTags.isNotEmpty
+        ? meaningfulTags.take(2).join(' ')
+        : (categoryTitle != null && categoryTitle.trim().isNotEmpty
+              ? categoryTitle.trim()
+              : cleanTitle);
+    if (query.isEmpty) return const [];
+
+    try {
+      final bundle = await _searchWsa(
+        query,
+        rows: limit + 6,
+        condition: 'play',
+      );
+      final seen = <int>{albumId};
+      final out = <PlaylistSummary>[];
+      for (final a in bundle.playlists) {
+        if (a.id > 0 && seen.add(a.id)) {
+          out.add(a);
+          if (out.length >= limit) break;
+        }
+      }
+      if (out.isNotEmpty) return out;
+    } catch (_) {}
+
+    if (categoryTitle != null && _categoryPinyins.containsKey(categoryTitle)) {
+      final page = await fetchFilteredCategoryPage(
+        category: categoryTitle,
+        sort: 3,
+        pageSize: limit + 4,
+      );
+      return page.albums.where((a) => a.id != albumId).take(limit).toList();
+    }
+    return const [];
+  }
+
   Future<SearchResultBundle> _searchWsa(
     String keyword, {
     int rows = 30,
     int page = 1,
     String condition = 'relation',
+    bool paidFilter = false,
+    bool finishedOnly = false,
+    int? categoryId,
   }) async {
     final uri = Uri.https('searchwsa.ximalaya.com', '/front/v1', {
       'appid': '0',
@@ -1087,7 +1678,9 @@ class XimalayaClient implements MusicProvider {
       'kw': keyword,
       'live': 'false',
       'needSemantic': 'true',
-      'paidFilter': 'false',
+      'paidFilter': paidFilter ? 'true' : 'false',
+      if (finishedOnly) 'is_finished': '2',
+      if (categoryId != null && categoryId > 0) 'category_id': '$categoryId',
       'page': '$page',
       'rows': '$rows',
       'spellchecker': 'true',
@@ -1098,17 +1691,25 @@ class XimalayaClient implements MusicProvider {
         .timeout(const Duration(seconds: 10));
     final json = await _decodeJson(resp.bodyBytes);
     final albumDocs =
-        (json['album'] as Map<String, dynamic>?)?['docs'] as List? ?? const [];
+        (json['album'] as Map<String, dynamic>?)?['docs'] as List? ??
+        (json['response'] as Map<String, dynamic>?)?['docs'] as List? ??
+        const [];
     final trackDocs =
         (json['track'] as Map<String, dynamic>?)?['docs'] as List? ?? const [];
     final userDocs =
         (json['user'] as Map<String, dynamic>?)?['docs'] as List? ?? const [];
 
-    final playlists = albumDocs
+    var playlists = albumDocs
         .whereType<Map<String, dynamic>>()
         .map(_summaryFromSearchAlbumDoc)
         .where((a) => a.id > 0)
         .toList();
+    if (paidFilter) {
+      playlists = playlists.where((a) => !a.isPaid && !a.isVip).toList();
+    }
+    if (finishedOnly) {
+      playlists = playlists.where((a) => a.isFinished == true).toList();
+    }
     final albums = playlists
         .map(
           (p) => AlbumRef(
@@ -1121,11 +1722,14 @@ class XimalayaClient implements MusicProvider {
           ),
         )
         .toList();
-    final tracks = trackDocs
+    var tracks = trackDocs
         .whereType<Map<String, dynamic>>()
         .map(_trackFromSearchDoc)
         .where((t) => t.id > 0)
         .toList();
+    if (paidFilter) {
+      tracks = tracks.where((t) => !t.isPaid || t.isFree).toList();
+    }
     final anchors = userDocs
         .whereType<Map<String, dynamic>>()
         .map(_anchorFromSearchDoc)
@@ -1931,6 +2535,17 @@ class XimalayaClient implements MusicProvider {
 
   PlaylistSummary _summaryFromSearchAlbumDoc(Map<String, dynamic> doc) {
     final rawScore = _asDouble(doc['score']);
+    String? rankLabel;
+    final rawRank = doc['albumRankList'];
+    if (rawRank is Map<String, dynamic>) {
+      final show = _stripHtml((rawRank['showLabel'] ?? '').toString());
+      if (show.isNotEmpty) rankLabel = show;
+    } else if (rawRank is List && rawRank.isNotEmpty && rawRank.first is Map) {
+      final show = _stripHtml(
+        ((rawRank.first as Map)['showLabel'] ?? '').toString(),
+      );
+      if (show.isNotEmpty) rankLabel = show;
+    }
     return PlaylistSummary(
       id: _asInt(doc['id'] ?? doc['albumId']),
       name: _stripHtml((doc['title'] ?? doc['albumTitle'] ?? '未知专辑').toString()),
@@ -1944,6 +2559,7 @@ class XimalayaClient implements MusicProvider {
       ),
       anchorUid: _asNullableInt(doc['uid'] ?? doc['anchorUid']),
       categoryTitle: _stripHtml((doc['category_title'] ?? '').toString()),
+      rankLabel: rankLabel,
       isFinished: _parseFinished(doc['is_finished'] ?? doc['serialState']),
       score: rawScore > 0 ? rawScore : null,
       description: _stripHtml(

@@ -207,9 +207,11 @@ class SystemPlayback extends media.BaseAudioHandler {
     final processing = state.isLoading || (playing && !state.isPlaying)
         ? media.AudioProcessingState.loading
         : media.AudioProcessingState.ready;
-    final repeat = state.repeatMode == PlaybackRepeatMode.repeatOne
-        ? media.AudioServiceRepeatMode.one
-        : media.AudioServiceRepeatMode.all;
+    final repeat = switch (state.repeatMode) {
+      PlaybackRepeatMode.repeatOne => media.AudioServiceRepeatMode.one,
+      PlaybackRepeatMode.sequential => media.AudioServiceRepeatMode.none,
+      _ => media.AudioServiceRepeatMode.all,
+    };
     final shuffle = state.repeatMode == PlaybackRepeatMode.shuffle
         ? media.AudioServiceShuffleMode.all
         : media.AudioServiceShuffleMode.none;
@@ -313,9 +315,13 @@ class SystemPlayback extends media.BaseAudioHandler {
 
   @override
   Future<void> setRepeatMode(media.AudioServiceRepeatMode repeatMode) async {
-    final one = repeatMode == media.AudioServiceRepeatMode.one;
-    if (one != (_current.repeatMode == PlaybackRepeatMode.repeatOne)) {
-      _player.toggleRepeatOne();
+    final next = switch (repeatMode) {
+      media.AudioServiceRepeatMode.one => PlaybackRepeatMode.repeatOne,
+      media.AudioServiceRepeatMode.none => PlaybackRepeatMode.sequential,
+      _ => PlaybackRepeatMode.loopAll,
+    };
+    if (next != _current.repeatMode) {
+      _player.setRepeatMode(next);
     }
   }
 

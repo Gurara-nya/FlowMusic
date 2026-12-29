@@ -2059,7 +2059,7 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
     final style = widget.labelStyle?.copyWith(color: color);
     final text = widget.destination.label;
     // The optical copy contributes no second label to traversal or focus.
-    final label = widget.part == _LensPart.inside
+    final rawLabel = widget.part == _LensPart.inside
         ? RichText(
             text: TextSpan(text: text, style: style),
             textScaler: MediaQuery.textScalerOf(context),
@@ -2074,6 +2074,14 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
             overflow: TextOverflow.ellipsis,
             style: style,
           );
+    final label = widget.destination.identity != null
+        ? AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            child: KeyedSubtree(key: ValueKey(text), child: rawLabel),
+          )
+        : rawLabel;
     final compact = widget.compact;
     if (glyph == null || compact) {
       return Center(

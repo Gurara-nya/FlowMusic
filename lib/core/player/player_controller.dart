@@ -28,10 +28,18 @@ typedef AlbumQueueContinuation = ({
 enum PlaybackRepeatMode {
   loopAll('列表循环'),
   repeatOne('单曲循环'),
-  shuffle('随机播放');
+  shuffle('随机播放'),
+  sequential('顺序播放');
 
   const PlaybackRepeatMode(this.label);
   final String label;
+
+  static PlaybackRepeatMode fromName(String? raw) {
+    for (final mode in PlaybackRepeatMode.values) {
+      if (mode.name == raw) return mode;
+    }
+    return PlaybackRepeatMode.loopAll;
+  }
 }
 
 @immutable
@@ -217,8 +225,12 @@ class PlayerController extends Notifier<PlaybackState> {
   static const _kLikedKey = 'flow_local_liked_tracks_v1';
   static const _kRecentKey = 'flow_local_recent_tracks_v1';
   static const _kVolumeKey = 'flow_player_volume_v1';
+  static const _kRepeatModeKey = 'flow_player_repeat_mode_v1';
   static const _kLegacySpokenShelfKey = 'flow_spoken_shelf_v1';
   static const _kLegacyEpisodesMigratedKey = 'flow_spoken_episodes_migrated_v2';
+  static final RegExp _titleOrderPattern = RegExp(
+    r'第\s*(\d+)\s*[集章节回话期]',
+  );
 
   PlaybackSession? _session;
   late PlaybackTimeline timeline;
@@ -242,6 +254,12 @@ class PlayerController extends Notifier<PlaybackState> {
   PlaybackState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final savedVolume = (prefs.getDouble(_kVolumeKey) ?? 0.85).clamp(0.0, 1.0);
+    final savedRepeatMode = PlaybackRepeatMode.fromName(
+      prefs.getString(_kRepeatModeKey),
+    );
+    if (savedRepeatMode != PlaybackRepeatMode.shuffle) {
+      _beforeShuffle = savedRepeatMode;
+    }
     var liked = _decodeTrackList(prefs.getString(_kLikedKey));
     var recent = _decodeTrackList(prefs.getString(_kRecentKey));
 
@@ -276,6 +294,7 @@ class PlayerController extends Notifier<PlaybackState> {
     return PlaybackState(
       volume: savedVolume,
       playbackRate: initialRate,
+      repeatMode: savedRepeatMode,
       likedTracks: liked,
       recentTracks: recent,
       currentTrack: initialTrack,
@@ -558,7 +577,265 @@ class PlayerController extends Notifier<PlaybackState> {
     );
   }
 
+  /// Resumes a Ximalaya spoken episode immediately at [initialPosition] and
+  /// asynchronously hydrates its parent album episode queue + pagination
+  /// continuation so the queue panel displays the full album and auto-advances.
+  Future<void> resumeSpokenEpisode(
+    Track track, {
+    Duration? initialPosition,
+    int? albumId,
+  }) async {
+    final effectiveAlbumId = (albumId != null && albumId > 0)
+        ? albumId
+        : track.album.id;
+    // If already queued inside the exact album queue, jump smoothly in place!
+    if (effectiveAlbumId > 0 &&
+        _isSameAlbumQueue(state.queue, effectiveAlbumId)) {
+      final idx = state.queue.indexWhere((t) => t.id == track.id);
+      if (idx >= 0) {
+        await _loadAndPlayIndex(
+          idx,
+          startAt: initialPosition ?? Duration.zero,
+          useSavedResume: initialPosition == null,
+        );
+        return;
+      }
+    }
+    _albumContinuation = null;
+    await _loadAndPlayIndex(
+      0,
+      queue: List<Track>.unmodifiable([track]),
+      startAt: initialPosition ?? Duration.zero,
+      useSavedResume: initialPosition == null,
+      hydrateAlbumId:
+          track.platform == MusicPlatformId.ximalaya && effectiveAlbumId > 0
+          ? effectiveAlbumId
+          : null,
+    );
+  }
+
+  static bool _isSameAlbumQueue(List<Track> queue, int albumId) =>
+      queue.length > 1 &&
+      albumId > 0 &&
+      queue.every(
+        (t) =>
+            t.platform == MusicPlatformId.ximalaya && t.album.id == albumId,
+      );
+
+  static int? _parseOrderHintFromTitle(String title) {
+    final m = _titleOrderPattern.firstMatch(title);
+    if (m == null) return null;
+    final parsed = int.tryParse(m.group(1)!);
+    return (parsed != null && parsed > 0) ? parsed : null;
+  }
+
+  Future<void> _hydrateSpokenAlbumQueue(
+    Track track, {
+    required int albumId,
+    required int token,
+  }) async {
+    if (albumId <= 0 || track.platform != MusicPlatformId.ximalaya) return;
+    const pageSize = 30;
+    try {
+      final provider = _providerFor(MusicPlatformId.ximalaya);
+      final savedAlbum = ref.read(listeningProgressProvider).albumOf(albumId);
+      final hintedOrder =
+          track.orderNo ??
+          (savedAlbum != null && savedAlbum.trackId == track.id
+              ? savedAlbum.orderNo
+              : null) ??
+          _parseOrderHintFromTitle(track.name);
+      final initialPage = (hintedOrder != null && hintedOrder > 0)
+          ? (((hintedOrder - 1) ~/ pageSize) + 1)
+          : 1;
+
+      var matchedPage = await provider.fetchAlbumPage(
+        albumId,
+        page: initialPage,
+        pageSize: pageSize,
+        ascending: true,
+      );
+      if (!_current(token)) return;
+      var foundIdx = matchedPage.tracks.indexWhere((t) => t.id == track.id);
+
+      // If not found on hinted page, fall back to page 1 and scan first few pages.
+      if (foundIdx < 0 && initialPage != 1) {
+        final page1 = await provider.fetchAlbumPage(
+          albumId,
+          page: 1,
+          pageSize: pageSize,
+          ascending: true,
+        );
+        if (!_current(token)) return;
+        final idx1 = page1.tracks.indexWhere((t) => t.id == track.id);
+        if (idx1 >= 0) {
+          matchedPage = page1;
+          foundIdx = idx1;
+        } else if (matchedPage.tracks.isEmpty && page1.tracks.isNotEmpty) {
+          matchedPage = page1;
+        }
+      }
+
+      if (foundIdx < 0 && matchedPage.effectiveTotalCount > pageSize) {
+        final totalPages = (matchedPage.effectiveTotalCount / pageSize).ceil();
+        final maxProbe = min(totalPages, 5);
+        for (var p = 2; p <= maxProbe; p++) {
+          if (p == initialPage) continue;
+          final probe = await provider.fetchAlbumPage(
+            albumId,
+            page: p,
+            pageSize: pageSize,
+            ascending: true,
+          );
+          if (!_current(token)) return;
+          final idx = probe.tracks.indexWhere((t) => t.id == track.id);
+          if (idx >= 0) {
+            matchedPage = probe;
+            foundIdx = idx;
+            break;
+          }
+        }
+      }
+
+      if (!_current(token) || matchedPage.tracks.isEmpty) return;
+
+      final totalCount = matchedPage.effectiveTotalCount;
+      final totalPages = max(1, (totalCount / pageSize).ceil());
+      var nextPage = matchedPage.pageNum + 1;
+
+      if (foundIdx >= 0) {
+        var tracks = [...matchedPage.tracks];
+        // If resuming on the final episode of this page, preload the next page
+        // immediately so the Queue panel shows upcoming chapters & auto-advances.
+        if (foundIdx == tracks.length - 1 && nextPage <= totalPages) {
+          try {
+            final more = await provider.fetchAlbumPage(
+              albumId,
+              page: nextPage,
+              pageSize: pageSize,
+              ascending: true,
+            );
+            if (!_current(token)) return;
+            final seen = {for (final t in tracks) t.id};
+            for (final t in more.tracks) {
+              if (seen.add(t.id)) tracks.add(t);
+            }
+            nextPage++;
+          } catch (_) {}
+        }
+
+        final canonical = tracks[foundIdx];
+        final current = state.currentTrack ?? track;
+        final mergedTrack = Track(
+          id: canonical.id,
+          name: canonical.name.isNotEmpty ? canonical.name : current.name,
+          artists: canonical.artists.isNotEmpty
+              ? canonical.artists
+              : current.artists,
+          album: AlbumRef(
+            id: albumId,
+            name: canonical.album.name.isNotEmpty
+                ? canonical.album.name
+                : (matchedPage.title.isNotEmpty
+                      ? matchedPage.title
+                      : current.album.name),
+            coverUrl:
+                canonical.album.coverUrl ??
+                matchedPage.coverUrl ??
+                current.album.coverUrl,
+            artistName: canonical.album.artistName ?? current.album.artistName,
+            platform: MusicPlatformId.ximalaya,
+          ),
+          durationMs: current.durationMs > 0
+              ? current.durationMs
+              : canonical.durationMs,
+          platform: MusicPlatformId.ximalaya,
+          orderNo: canonical.orderNo ?? current.orderNo,
+          isPaid: canonical.isPaid,
+          isFree: canonical.isFree,
+          isVipFree: canonical.isVipFree,
+          isAuthorized: canonical.isAuthorized,
+          intro: current.intro ?? canonical.intro,
+          albumIntro: canonical.albumIntro ?? current.albumIntro,
+          breakSecond: current.breakSecond ?? canonical.breakSecond,
+          playCount: max(canonical.playCount, current.playCount),
+          publishedAt: canonical.publishedAt ?? current.publishedAt,
+          headSkipSec: current.headSkipSec ?? canonical.headSkipSec,
+          tailSkipSec: current.tailSkipSec ?? canonical.tailSkipSec,
+        );
+        tracks[foundIdx] = mergedTrack;
+        _albumContinuation = nextPage <= totalPages
+            ? (
+                albumId: albumId,
+                totalCount: totalCount,
+                nextPage: nextPage,
+                pageSize: pageSize,
+                ascending: true,
+              )
+            : null;
+        state = state.copyWith(
+          currentTrack: mergedTrack,
+          queue: List<Track>.unmodifiable(tracks),
+          currentIndex: foundIdx,
+        );
+      } else {
+        // Episode lies outside probed pages: still attach real album metadata,
+        // album episodes, and continuation so playback never dead-ends at 1 track.
+        final current = state.currentTrack ?? track;
+        final enriched = Track(
+          id: current.id,
+          name: current.name,
+          artists: current.artists,
+          album: AlbumRef(
+            id: albumId,
+            name: matchedPage.title.isNotEmpty
+                ? matchedPage.title
+                : current.album.name,
+            coverUrl: matchedPage.coverUrl ?? current.album.coverUrl,
+            artistName: current.album.artistName,
+            platform: MusicPlatformId.ximalaya,
+          ),
+          durationMs: current.durationMs,
+          platform: MusicPlatformId.ximalaya,
+          orderNo: current.orderNo,
+          isPaid: current.isPaid,
+          isFree: current.isFree,
+          isVipFree: current.isVipFree,
+          isAuthorized: current.isAuthorized,
+          intro: current.intro,
+          albumIntro: matchedPage.description ?? current.albumIntro,
+          breakSecond: current.breakSecond,
+        );
+        final combined = <Track>[
+          enriched,
+          for (final t in matchedPage.tracks)
+            if (t.id != enriched.id) t,
+        ];
+        _albumContinuation = nextPage <= totalPages
+            ? (
+                albumId: albumId,
+                totalCount: totalCount,
+                nextPage: nextPage,
+                pageSize: pageSize,
+                ascending: true,
+              )
+            : null;
+        state = state.copyWith(
+          currentTrack: enriched,
+          queue: List<Track>.unmodifiable(combined),
+          currentIndex: 0,
+        );
+      }
+    } catch (_) {
+      // Best-effort hydration; active audio playback continues undisturbed.
+    }
+  }
+
   Future<void> playSingleTrack(Track track) async {
+    if (track.platform == MusicPlatformId.ximalaya && track.album.id > 0) {
+      await resumeSpokenEpisode(track);
+      return;
+    }
     final existingIdx = state.queue.indexOf(track);
     if (existingIdx >= 0) {
       await _loadAndPlayIndex(existingIdx);
@@ -582,6 +859,7 @@ class PlayerController extends Notifier<PlaybackState> {
     bool useSavedResume = true,
     bool playWhenReady = true,
     bool preserveTrack = false,
+    int? hydrateAlbumId,
   }) async {
     final tracks = queue ?? state.queue;
     if (index < 0 || index >= tracks.length) return;
@@ -649,6 +927,15 @@ class PlayerController extends Notifier<PlaybackState> {
           ref.read(appSettingsProvider).preferAmllTtml,
         ),
       );
+      if (hydrateAlbumId != null && hydrateAlbumId > 0) {
+        unawaited(
+          _hydrateSpokenAlbumQueue(
+            track,
+            albumId: hydrateAlbumId,
+            token: token,
+          ),
+        );
+      }
     }
 
     try {
@@ -829,10 +1116,18 @@ class PlayerController extends Notifier<PlaybackState> {
     if (state.streamInfo == null && !state.isLoading) {
       if (!requested) return;
       final idx = state.currentIndex >= 0 ? state.currentIndex : 0;
+      final current = state.currentTrack;
+      final shouldHydrateAlbum =
+          current != null &&
+          current.platform == MusicPlatformId.ximalaya &&
+          current.album.id > 0 &&
+          _albumContinuation == null &&
+          !_isSameAlbumQueue(state.queue, current.album.id);
       await _loadAndPlayIndex(
         idx,
         startAt: timeline.position,
         useSavedResume: timeline.position == Duration.zero,
+        hydrateAlbumId: shouldHydrateAlbum ? current.album.id : null,
       );
       return;
     }
@@ -1003,14 +1298,43 @@ class PlayerController extends Notifier<PlaybackState> {
     return true;
   }
 
+  void setRepeatMode(PlaybackRepeatMode mode, {bool announce = false}) {
+    if (mode != PlaybackRepeatMode.shuffle) _beforeShuffle = mode;
+    if (state.repeatMode != mode) {
+      state = state.copyWith(repeatMode: mode);
+      unawaited(_prefs.setString(_kRepeatModeKey, mode.name));
+    }
+    if (announce) {
+      showFlowBanner('已切换：${mode.label}');
+    }
+  }
+
+  void cycleRepeatMode({bool includeShuffle = true, bool announce = true}) {
+    final order = includeShuffle
+        ? const [
+            PlaybackRepeatMode.loopAll,
+            PlaybackRepeatMode.repeatOne,
+            PlaybackRepeatMode.sequential,
+            PlaybackRepeatMode.shuffle,
+          ]
+        : const [
+            PlaybackRepeatMode.loopAll,
+            PlaybackRepeatMode.repeatOne,
+            PlaybackRepeatMode.sequential,
+          ];
+    final idx = order.indexOf(state.repeatMode);
+    final next = order[(idx + 1) % order.length];
+    setRepeatMode(next, announce: announce);
+  }
+
   void toggleShuffle() {
     final current = state.repeatMode;
     if (current != PlaybackRepeatMode.shuffle) _beforeShuffle = current;
-    state = state.copyWith(
-      repeatMode: current == PlaybackRepeatMode.shuffle
-          ? _beforeShuffle
-          : PlaybackRepeatMode.shuffle,
-    );
+    final next = current == PlaybackRepeatMode.shuffle
+        ? _beforeShuffle
+        : PlaybackRepeatMode.shuffle;
+    state = state.copyWith(repeatMode: next);
+    unawaited(_prefs.setString(_kRepeatModeKey, next.name));
   }
 
   void setSleepTimer({int? minutes, bool stopAfterCurrent = false}) {
@@ -1083,11 +1407,12 @@ class PlayerController extends Notifier<PlaybackState> {
   }
 
   void toggleRepeatOne() {
-    state = state.copyWith(
-      repeatMode: state.repeatMode == PlaybackRepeatMode.repeatOne
-          ? PlaybackRepeatMode.loopAll
-          : PlaybackRepeatMode.repeatOne,
-    );
+    final next = state.repeatMode == PlaybackRepeatMode.repeatOne
+        ? PlaybackRepeatMode.loopAll
+        : PlaybackRepeatMode.repeatOne;
+    _beforeShuffle = next;
+    state = state.copyWith(repeatMode: next);
+    unawaited(_prefs.setString(_kRepeatModeKey, next.name));
   }
 
   Future<void> next() async {
@@ -1101,11 +1426,13 @@ class PlayerController extends Notifier<PlaybackState> {
     }
 
     // Automatically fetch the next page when reaching the end of a paginated Ximalaya album.
+    final cont = _albumContinuation;
+    final hasMoreAlbumPages =
+        cont != null &&
+        cont.nextPage <= max(1, (cont.totalCount / cont.pageSize).ceil());
     if (state.repeatMode != PlaybackRepeatMode.shuffle &&
         state.currentIndex + 1 >= state.queue.length &&
-        _albumContinuation != null &&
-        state.queue.length < _albumContinuation!.totalCount) {
-      final cont = _albumContinuation!;
+        hasMoreAlbumPages) {
       final command = _command;
       try {
         final nextDetail = await ref
@@ -1124,7 +1451,11 @@ class PlayerController extends Notifier<PlaybackState> {
         ];
         if (fresh.isNotEmpty) {
           final merged = List<Track>.unmodifiable([...state.queue, ...fresh]);
-          _albumContinuation = merged.length < nextDetail.effectiveTotalCount
+          final totalPages = max(
+            1,
+            (nextDetail.effectiveTotalCount / cont.pageSize).ceil(),
+          );
+          _albumContinuation = (cont.nextPage + 1) <= totalPages
               ? (
                   albumId: cont.albumId,
                   totalCount: nextDetail.effectiveTotalCount,
@@ -1144,7 +1475,7 @@ class PlayerController extends Notifier<PlaybackState> {
     }
 
     if (state.queue.length == 1) {
-      await _loadAndPlayIndex(0);
+      await _loadAndPlayIndex(0, startAt: Duration.zero, useSavedResume: false);
       return;
     }
     int nextIndex;
@@ -1230,9 +1561,30 @@ class PlayerController extends Notifier<PlaybackState> {
           useSavedResume: false,
         ),
       );
-    } else {
-      unawaited(next());
+      return;
     }
+
+    final cont = _albumContinuation;
+    final hasMoreAlbumPages =
+        cont != null &&
+        cont.nextPage <= max(1, (cont.totalCount / cont.pageSize).ceil());
+    if (_upNext == null &&
+        state.repeatMode == PlaybackRepeatMode.sequential &&
+        state.currentIndex + 1 >= state.queue.length &&
+        !hasMoreAlbumPages) {
+      _session?.dispose();
+      _session = null;
+      timeline.setPlaying(false);
+      state = state.copyWith(isPlaying: false, playWhenReady: false);
+      showFlowBanner(
+        finishedTrack?.platform == MusicPlatformId.ximalaya
+            ? '专辑已全部播完'
+            : '播放列表已全部播完',
+      );
+      return;
+    }
+
+    unawaited(next());
   }
 
   /// The bookmark store waits for pending writes, then reloads the shared

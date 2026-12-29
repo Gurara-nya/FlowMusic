@@ -686,14 +686,102 @@ class _QueuePane extends StatelessWidget {
   final PlaybackState playback;
   final PlayerController controller;
 
+  static Glyph _glyphForMode(PlaybackRepeatMode mode) => switch (mode) {
+    PlaybackRepeatMode.repeatOne => MusicGlyphs.repeatOne,
+    PlaybackRepeatMode.shuffle => MusicGlyphs.shuffle,
+    PlaybackRepeatMode.sequential => MusicGlyphs.sequential,
+    PlaybackRepeatMode.loopAll => MusicGlyphs.repeat,
+  };
+
   @override
   Widget build(BuildContext context) {
+    final queue = playback.queue;
+    final unit = playback.isSpokenTrack ? '集' : '首';
+    final singleAlbumName =
+        playback.isSpokenTrack &&
+            queue.length > 1 &&
+            queue.first.album.id > 0 &&
+            queue.every((t) => t.album.id == queue.first.album.id)
+        ? queue.first.album.name
+        : null;
+
     return _PlayerList(
       slivers: [
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(
             FlowGeometry.edge,
-            12,
+            10,
+            FlowGeometry.edge,
+            8,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: Row(
+              children: [
+                ElasticPress(
+                  child: PressSurface(
+                    key: const ValueKey('queue-repeat-mode'),
+                    fill: const Color(0x20FFFFFF),
+                    shape: AppShape.full,
+                    inkColor: const Color(0x40FFFFFF),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      controller.cycleRepeatMode();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ChangingGlyph(
+                            _glyphForMode(playback.repeatMode),
+                            size: 15,
+                            color: const Color(0xF0FFFFFF),
+                          ),
+                          const SizedBox(width: 6),
+                          SpringSize(
+                            axis: Axis.horizontal,
+                            alignment: Alignment.centerLeft,
+                            child: ChangingText(
+                              playback.repeatMode.label,
+                              style: const TextStyle(
+                                color: Color(0xF0FFFFFF),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    singleAlbumName != null && singleAlbumName.isNotEmpty
+                        ? '$singleAlbumName · ${queue.length} $unit'
+                        : '当前队列 · ${queue.length} $unit',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(
+                      color: Color(0x9EFFFFFF),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            FlowGeometry.edge,
+            4,
             FlowGeometry.edge,
             36,
           ),

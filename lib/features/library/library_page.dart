@@ -9,6 +9,7 @@ import '../../core/library/saved_collections.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/listening_progress.dart';
 import '../../core/player/player_controller.dart';
+import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
 import '../../ui/ui.dart';
 import '../../widgets/playlist_zoom_card.dart';
@@ -45,8 +46,6 @@ class LibraryPage extends ConsumerStatefulWidget {
 }
 
 class _LibraryPageState extends ConsumerState<LibraryPage> {
-  bool _syncedInitialCloudHistory = false;
-
   @override
   Widget build(BuildContext context) {
     final platform = ref.watch(browsePlatformProvider);
@@ -63,18 +62,23 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     final userPlaylistsAsync = isSpoken
         ? ref.watch(ximalayaSubscribedAlbumsProvider)
         : ref.watch(userPlaylistsProvider);
+    final cloudHistoryAsync = isSpoken
+        ? ref.watch(ximalayaCloudHistoryProvider)
+        : null;
     final isPlatformLoggedIn = settings.isLoggedInFor(platform);
 
-    if (isSpoken && isPlatformLoggedIn && !_syncedInitialCloudHistory) {
-      _syncedInitialCloudHistory = true;
-      Future.microtask(() {
-        if (mounted) {
-          unawaited(
-            ref.read(listeningProgressProvider.notifier).syncFromCloud(),
-          );
-        }
-      });
-    }
+    final cloudHistory =
+        cloudHistoryAsync?.value ?? const <XimalayaCloudHistoryEntry>[];
+    final spokenHistory = isSpoken
+        ? mergeSpokenHistory(
+            cloud: cloudHistory,
+            localRecent: recentTracks,
+            progress: progress ?? const ListeningProgressState(),
+          )
+        : const <SpokenHistoryItem>[];
+    final recentHeroTracks = isSpoken
+        ? [for (final h in spokenHistory) h.track]
+        : recentTracks;
 
     final hPad = context.listInsets.margin;
     final cloudCollections =
@@ -82,7 +86,10 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
 
     return MusicPage(
       title: '音乐库',
-      isLoading: isPlatformLoggedIn && userPlaylistsAsync.isRefreshing,
+      isLoading:
+          isPlatformLoggedIn &&
+          (userPlaylistsAsync.isRefreshing ||
+              (cloudHistoryAsync?.isRefreshing ?? false)),
       onRefresh: () async {
         await Future.wait<void>([
           controller.reloadLocalLibrary(),
@@ -90,16 +97,13 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             ref.refresh(userPlaylistsProvider.future).then((_) {}),
           if (isSpoken && settings.isXimalayaLoggedIn) ...[
             ref.refresh(ximalayaSubscribedAlbumsProvider.future).then((_) {}),
-            ref
-                .read(listeningProgressProvider.notifier)
-                .syncFromCloud()
-                .then((_) {}),
+            ref.refresh(ximalayaCloudHistoryProvider.future).then((_) {}),
           ],
         ]);
         if (context.mounted) {
           BannerHost.maybeOf(
             context,
-          )?.show(isSpoken ? '已刷新喜马拉雅订阅与收听进度' : '已刷新音乐库');
+          )?.show(isSpoken ? '已刷新喜马拉雅订阅与云端收听历史' : '已刷新音乐库');
         }
       },
       body: Builder(
@@ -156,22 +160,36 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                       Expanded(
                         child: _ZoomHeroCollectionCard(
                           title: isSpoken ? '最近收听' : '最近播放',
-                          subtitle: '${recentTracks.length} 条记录',
-                          coverUrl: recentTracks.firstOrNull?.resizedCover(512),
+                          subtitle: isSpoken && cloudHistory.isNotEmpty
+                              ? '${recentHeroTracks.length} 条记录 · 含云端'
+                              : '${recentHeroTracks.length} 条记录',
+                          coverUrl:
+                              recentHeroTracks.firstOrNull?.resizedCover(512),
                           accentColor: const Color(0xFF4254B8),
                           glyph: AppGlyphs.clock,
                           detail: CollectionDetailData(
                             id: isSpoken ? -12 : -2,
                             title: isSpoken ? '最近收听' : '最近播放',
-                            subtitle:
-                                '本机记录 · ${recentTracks.length} ${isSpoken ? "集" : "首"}',
-                            coverUrl: recentTracks.firstOrNull?.coverUrl,
-                            tracks: recentTracks,
+                            subtitle: isSpoken && cloudHistory.isNotEmpty
+                                ? '云端与本机记录 · ${recentHeroTracks.length} 集'
+                                : '本机记录 · ${recentHeroTracks.length} ${isSpoken ? "集" : "首"}',
+                            coverUrl: recentHeroTracks.firstOrNull?.coverUrl,
+                            tracks: recentHeroTracks,
                             platform: platform,
                           ),
-                          onPlayAll: recentTracks.isEmpty
+                          onPlayAll: recentHeroTracks.isEmpty
                               ? null
-                              : () => controller.playQueue(recentTracks),
+                              : () {
+                                  if (isSpoken && spokenHistory.isNotEmpty) {
+                                    controller.resumeSpokenEpisode(
+                                      spokenHistory.first.track,
+                                      initialPosition:
+                                          spokenHistory.first.resumePosition,
+                                    );
+                                  } else {
+                                    controller.playQueue(recentHeroTracks);
+                                  }
+                                },
                         ),
                       ),
                     ],
@@ -255,8 +273,266 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                 ),
               ],
 
-              // 4. Recent tracks virtualized list (isolated by active source)
-              if (recentTracks.isNotEmpty) ...[
+              // 4. Spoken Cloud + Local Listening History (Ximalaya) OR Recent Plays (NetEase)
+              if (isSpoken) ...[
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 8),
+                  sliver: SliverToBoxAdapter(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            cloudHistory.isNotEmpty
+                                ? '云端与本机收听历史 (${spokenHistory.length})'
+                                : (spokenHistory.isNotEmpty
+                                      ? '收听历史 (${spokenHistory.length})'
+                                      : '收听历史'),
+                            style: AppTextStyle.title3.of(
+                              innerContext,
+                              emphasized: true,
+                            ),
+                          ),
+                        ),
+                        if (!isPlatformLoggedIn)
+                          TonalButton(
+                            key: const ValueKey('xm-history-login-btn'),
+                            size: TonalButtonSize.compact,
+                            label: '登录同步云端',
+                            onPressed: () => XimalayaLoginSheet.show(context),
+                          )
+                        else ...[
+                          TonalButton(
+                            key: const ValueKey('xm-history-sync-btn'),
+                            size: TonalButtonSize.compact,
+                            glyph: AppGlyphs.refresh,
+                            label: '同步',
+                            onPressed: () => unawaited(
+                              ref
+                                  .refresh(ximalayaCloudHistoryProvider.future)
+                                  .then((_) {}),
+                            ),
+                          ),
+                          if (recentTracks.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            TonalButton(
+                              size: TonalButtonSize.compact,
+                              label: '清空本机',
+                              onPressed: () => controller.clearRecentPlays(
+                                platform: platform,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (spokenHistory.isEmpty)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 0, hPad, bottomPad),
+                    sliver: SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        child: Text(
+                          isPlatformLoggedIn
+                              ? '暂无喜马拉雅收听记录，收听节目后将自动同步进度与断点'
+                              : '登录喜马拉雅账号即可拉取手机端/网页端的历史收听记录与断点',
+                          style: AppTextStyle.footnote
+                              .of(innerContext)
+                              .copyWith(
+                                color: innerContext
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 0, hPad, bottomPad),
+                    sliver: SuperSliverList(
+                      extentEstimation: (index, _) => 68.0,
+                      delegate: SliverChildBuilderDelegate((context, index) {
+                        final item = spokenHistory[index];
+                        final t = item.track;
+                        final isCurrent = playback.currentTrack == t;
+                        final cs = context.colorScheme;
+                        final progressRatio = item.completed ? 1.0 : item.ratio;
+                        return TrackMenu(
+                          track: t,
+                          child: PressSurface(
+                            key: ValueKey('xm-history-${t.id}'),
+                            fill: isCurrent
+                                ? cs.primary.withValues(alpha: 0.10)
+                                : Colors.transparent,
+                            shape: AppShape.all(FlowRadius.row),
+                            onPressed: () => controller.resumeSpokenEpisode(
+                              t,
+                              initialPosition: item.resumePosition,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: FlowGeometry.rowInset,
+                                vertical: 9,
+                              ),
+                              child: Row(
+                                children: [
+                                  TrackArtwork(
+                                    track: t,
+                                    current: isCurrent,
+                                    radius: FlowRadius.thumbnail,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                t.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTextStyle.subheadline
+                                                    .of(
+                                                      context,
+                                                      emphasized: true,
+                                                    )
+                                                    .copyWith(
+                                                      color: isCurrent
+                                                          ? cs.primary
+                                                          : null,
+                                                    ),
+                                              ),
+                                            ),
+                                            if (item.periodLabel != null)
+                                              Container(
+                                                margin: const EdgeInsets.only(
+                                                  left: 6,
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 1.5,
+                                                    ),
+                                                decoration: ShapeDecoration(
+                                                  color: item.fromCloud
+                                                      ? cs.primary.withValues(
+                                                          alpha: 0.12,
+                                                        )
+                                                      : cs.onSurface.withValues(
+                                                          alpha: 0.08,
+                                                        ),
+                                                  shape: AppShape.full,
+                                                ),
+                                                child: Text(
+                                                  item.fromCloud
+                                                      ? '云端 · ${item.periodLabel}'
+                                                      : item.periodLabel!,
+                                                  style: AppTextStyle.caption2
+                                                      .of(
+                                                        context,
+                                                        emphasized: true,
+                                                      )
+                                                      .copyWith(
+                                                        color: item.fromCloud
+                                                            ? cs.primary
+                                                            : cs.onSurfaceVariant,
+                                                      ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          [
+                                            if (t.album.name.isNotEmpty)
+                                              t.album.name,
+                                            item.progressLabel,
+                                          ].join(' · '),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTextStyle.caption1
+                                              .of(context)
+                                              .copyWith(
+                                                color: item.completed
+                                                    ? cs.primary.withValues(
+                                                        alpha: 0.85,
+                                                      )
+                                                    : cs.onSurfaceVariant,
+                                              ),
+                                        ),
+                                        if (progressRatio > 0) ...[
+                                          const SizedBox(height: 5),
+                                          ClipRRect(
+                                            borderRadius: BorderRadius.circular(
+                                              2,
+                                            ),
+                                            child: SizedBox(
+                                              height: 2.5,
+                                              child: Stack(
+                                                fit: StackFit.expand,
+                                                children: [
+                                                  ColoredBox(
+                                                    color: cs.onSurface
+                                                        .withValues(alpha: 0.10),
+                                                  ),
+                                                  FractionallySizedBox(
+                                                    alignment:
+                                                        Alignment.centerLeft,
+                                                    widthFactor: progressRatio
+                                                        .clamp(0.02, 1.0),
+                                                    child: ColoredBox(
+                                                      color: cs.primary,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  if (t.album.id > 0) ...[
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: '查看所属专辑',
+                                      child: PressSurface(
+                                        key: ValueKey('xm-history-album-${t.id}'),
+                                        fill: Colors.transparent,
+                                        shape: AppShape.circle,
+                                        onPressed: () =>
+                                            CollectionDetailPage.openAlbum(
+                                              context,
+                                              t.album,
+                                            ),
+                                        child: SizedBox(
+                                          width: 34,
+                                          height: 34,
+                                          child: Center(
+                                            child: GlyphIcon(
+                                              MusicGlyphs.album,
+                                              size: 16,
+                                              color: cs.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }, childCount: spokenHistory.take(40).length),
+                    ),
+                  ),
+              ] else if (recentTracks.isNotEmpty) ...[
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 8),
                   sliver: SliverToBoxAdapter(
@@ -289,12 +565,6 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                       final t = recentTracks[index];
                       final isCurrent = playback.currentTrack == t;
                       final cs = context.colorScheme;
-                      final rec = progress?.trackOf(t.id);
-                      final resumeHint = rec == null
-                          ? null
-                          : (rec.completed
-                                ? '已听完'
-                                : '已听 ${(rec.ratio * 100).round()}%');
                       return TrackMenu(
                         track: t,
                         child: PressSurface(
@@ -335,9 +605,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                                             ),
                                       ),
                                       Text(
-                                        resumeHint != null
-                                            ? '${t.artistNames} · $resumeHint'
-                                            : t.artistNames,
+                                        t.artistNames,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: AppTextStyle.caption1

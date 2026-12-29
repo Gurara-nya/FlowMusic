@@ -225,6 +225,32 @@ abstract final class MusicGlyphs {
     ], role: GlyphRole.detail),
   ]);
 
+  /// Sequential play (play in order and stop at end).
+  static const sequential = Glyph([
+    GlyphPolyline([
+      GlyphVertex(4.5, 7.2),
+      GlyphVertex(19.2, 7.2),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(16.6, 4.6),
+      GlyphVertex(19.4, 7.2, 0.3),
+      GlyphVertex(16.6, 9.8),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(4.5, 12.2),
+      GlyphVertex(15.5, 12.2),
+    ], role: GlyphRole.detail),
+    GlyphPolyline([
+      GlyphVertex(4.5, 17.2),
+      GlyphVertex(19.2, 17.2),
+    ], role: GlyphRole.line),
+    GlyphPolyline([
+      GlyphVertex(16.6, 14.6),
+      GlyphVertex(19.4, 17.2, 0.3),
+      GlyphVertex(16.6, 19.8),
+    ], role: GlyphRole.line),
+  ]);
+
   /// Shuffle crossing arrows.
   static const shuffle = Glyph([
     GlyphPolyline([

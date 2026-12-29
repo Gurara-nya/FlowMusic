@@ -8,10 +8,22 @@ abstract class MusicProvider {
   MusicPlatformId get platformId;
 
   Future<List<PlaylistSummary>> fetchRecommendedPlaylists({int limit = 18});
+  Future<List<PlaylistSummary>> fetchRecommendedPlaylistsPage({
+    int limit = 18,
+    int page = 1,
+  }) => fetchRecommendedPlaylists(limit: limit);
   Future<List<Track>> fetchRecommendedSongs({int limit = 24});
   Future<List<Track>> fetchDailyRecommendedSongs();
   Future<List<PlaylistSummary>> fetchToplists();
   Future<List<String>> fetchHotSearchKeywords();
+
+  Future<List<PlaylistSummary>> fetchSimilarAlbums(
+    int albumId, {
+    required String title,
+    List<String> tags = const [],
+    String? categoryTitle,
+    int limit = 10,
+  }) async => const [];
 
   Future<List<PlaylistSummary>> fetchCategoryPlaylists({
     String category = '全部',

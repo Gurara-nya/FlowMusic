@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/shell.dart';
 import '../../core/models/music_models.dart';
+import '../../core/player/listening_progress.dart';
 import '../../core/player/player_controller.dart';
 import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
@@ -12,6 +14,7 @@ import '../../widgets/expandable_text_card.dart';
 import '../../widgets/track_menu.dart';
 import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/plate.dart';
+import '../detail/collection_detail_page.dart';
 import '../explore/explore_page.dart';
 
 // These endpoints have different cache and network latencies. The first
@@ -59,19 +62,47 @@ final _charts = FutureProvider.family<List<PlaylistSummary>, MusicPlatformId>((
   return result.take(10).toList(growable: false);
 });
 
-final _xmRankCluster = FutureProvider.family<List<PlaylistSummary>, String>((
+final _xmGuessPlaylists = FutureProvider.family<List<PlaylistSummary>, int>((
   ref,
-  clusterCode,
+  page,
+) {
+  ref.watch(appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid));
+  return ref
+      .watch(musicProviderByIdProvider(MusicPlatformId.ximalaya))
+      .fetchRecommendedPlaylistsPage(limit: 16, page: page);
+});
+
+final _xmRankBoard =
+    FutureProvider.family<List<PlaylistSummary>, (String, String)>((
+      ref,
+      arg,
+    ) async {
+      final (clusterCode, categoryCode) = arg;
+      final provider = ref.watch(
+        musicProviderByIdProvider(MusicPlatformId.ximalaya),
+      );
+      if (provider is XimalayaClient) {
+        final list = await provider.fetchRankCluster(
+          clusterCode,
+          categoryCode: categoryCode,
+          limit: 12,
+        );
+        if (list.isNotEmpty) return list;
+      }
+      final fallback = await provider.fetchToplists();
+      return fallback.take(12).toList(growable: false);
+    });
+
+final _xmCuratedChannels = FutureProvider<List<XimalayaHomeChannelSection>>((
+  ref,
 ) async {
   final provider = ref.watch(
     musicProviderByIdProvider(MusicPlatformId.ximalaya),
   );
   if (provider is XimalayaClient) {
-    final list = await provider.fetchRankCluster(clusterCode, limit: 12);
-    if (list.isNotEmpty) return list;
+    return provider.fetchHomeCuratedChannels();
   }
-  final fallback = await provider.fetchToplists();
-  return fallback.take(12).toList(growable: false);
+  return const [];
 });
 
 class HomePage extends ConsumerStatefulWidget {
@@ -84,6 +115,8 @@ class HomePage extends ConsumerStatefulWidget {
 class _HomePageState extends ConsumerState<HomePage> {
   final _scrollController = ScrollController();
   String _selectedXmCluster = 'hotplay';
+  String _selectedXmRankCategory = 'all';
+  int _xmGuessPage = 1;
 
   @override
   void dispose() {
@@ -98,11 +131,18 @@ class _HomePageState extends ConsumerState<HomePage> {
     try {
       await Future.wait<Object>([
         ref.refresh(_songs(platform).future),
-        ref.refresh(recommendedPlaylistsProvider(platform).future),
-        if (platform == MusicPlatformId.ximalaya)
-          ref.refresh(_xmRankCluster(_selectedXmCluster).future)
-        else
+        if (platform == MusicPlatformId.ximalaya) ...[
+          ref.refresh(_xmGuessPlaylists(_xmGuessPage).future),
+          ref.refresh(
+            _xmRankBoard((_selectedXmCluster, _selectedXmRankCategory)).future,
+          ),
+          ref.refresh(_xmCuratedChannels.future),
+          if (ref.read(appSettingsProvider).isXimalayaLoggedIn)
+            ref.refresh(ximalayaCloudHistoryProvider.future),
+        ] else ...[
+          ref.refresh(recommendedPlaylistsProvider(platform).future),
           ref.refresh(_charts(platform).future),
+        ],
       ]);
     } catch (_) {
       // Each section reports its own retry action.
@@ -114,12 +154,33 @@ class _HomePageState extends ConsumerState<HomePage> {
     final platform = ref.watch(browsePlatformProvider);
     final isSpoken = platform == MusicPlatformId.ximalaya;
     final songs = ref.watch(_songs(platform));
-    final lists = ref.watch(recommendedPlaylistsProvider(platform));
+    final lists = isSpoken
+        ? ref.watch(_xmGuessPlaylists(_xmGuessPage))
+        : ref.watch(recommendedPlaylistsProvider(platform));
     final charts = isSpoken
-        ? ref.watch(_xmRankCluster(_selectedXmCluster))
+        ? ref.watch(_xmRankBoard((_selectedXmCluster, _selectedXmRankCategory)))
         : ref.watch(_charts(platform));
+    final curatedChannels = isSpoken ? ref.watch(_xmCuratedChannels) : null;
+    final cloudHistory = isSpoken
+        ? ref.watch(ximalayaCloudHistoryProvider).value ??
+              const <XimalayaCloudHistoryEntry>[]
+        : const <XimalayaCloudHistoryEntry>[];
+    final resumeItems = isSpoken
+        ? latestPerAlbumHistory(
+            mergeSpokenHistory(
+              cloud: cloudHistory,
+              localRecent: ref
+                  .watch(libraryPresentationProvider)
+                  .recentFor(MusicPlatformId.ximalaya),
+              progress: ref.watch(listeningProgressProvider),
+            ),
+            limit: 10,
+          )
+        : const <SpokenHistoryItem>[];
     final tracks = songs.value ?? const <Track>[];
     final toplists = charts.value ?? const <PlaylistSummary>[];
+    final channelSections =
+        curatedChannels?.value ?? const <XimalayaHomeChannelSection>[];
     final failed =
         !songs.hasValue &&
         !lists.hasValue &&
@@ -135,7 +196,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     return MusicPage(
       title: '推荐',
       isLoading:
-          songs.isRefreshing || lists.isRefreshing || charts.isRefreshing,
+          songs.isRefreshing ||
+          lists.isRefreshing ||
+          charts.isRefreshing ||
+          (curatedChannels?.isRefreshing ?? false),
       onRefresh: _refresh,
       body: Builder(
         builder: (innerContext) {
@@ -190,23 +254,74 @@ class _HomePageState extends ConsumerState<HomePage> {
                           ),
                         ),
 
-                        // 1. Recommended Playlists / Albums Shelf (with OpenContainer.zoom!)
+                        // 0. Continue Listening Resume Shelf (Ximalaya cloud + local history)
+                        if (isSpoken && resumeItems.isNotEmpty) ...[
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 10),
+                            sliver: SliverToBoxAdapter(
+                              child: Row(
+                                children: [
+                                  const Expanded(
+                                    child: _ShelfHeading(title: '继续收听'),
+                                  ),
+                                  TonalButton(
+                                    key: const ValueKey('xm-resume-all'),
+                                    size: TonalButtonSize.compact,
+                                    label: '全部历史',
+                                    onPressed: () => ref
+                                        .read(flowTabProvider.notifier)
+                                        .select(FlowTab.library),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          SliverToBoxAdapter(
+                            child: _ContinueListeningShelf(
+                              items: resumeItems,
+                              inset: hPad,
+                            ),
+                          ),
+                        ],
+
+                        // 1. Recommended Playlists / Albums Shelf (with OpenContainer.zoom + 换一批!)
                         SliverPadding(
                           padding: EdgeInsets.fromLTRB(hPad, 17, hPad, 10),
                           sliver: SliverToBoxAdapter(
-                            child: _ShelfHeading(
-                              title: isSpoken ? '热门专辑' : '甄选歌单',
-                            ),
+                            child: isSpoken
+                                ? Row(
+                                    children: [
+                                      const Expanded(
+                                        child: _ShelfHeading(title: '热门专辑'),
+                                      ),
+                                      TonalButton(
+                                        key: const ValueKey('xm-guess-next'),
+                                        size: TonalButtonSize.compact,
+                                        glyph: AppGlyphs.refresh,
+                                        label: '换一批',
+                                        onPressed: () => setState(
+                                          () => _xmGuessPage =
+                                              (_xmGuessPage % 4) + 1,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : const _ShelfHeading(title: '甄选歌单'),
                           ),
                         ),
                         SliverToBoxAdapter(
                           child: _PlaylistSection(
                             state: lists,
+                            shelfKey: isSpoken ? ('guess', _xmGuessPage) : null,
                             inset: hPad,
                             emptyText: isSpoken ? '暂无专辑' : '暂无歌单',
-                            retry: () => ref.invalidate(
-                              recommendedPlaylistsProvider(platform),
-                            ),
+                            retry: () => isSpoken
+                                ? ref.invalidate(
+                                    _xmGuessPlaylists(_xmGuessPage),
+                                  )
+                                : ref.invalidate(
+                                    recommendedPlaylistsProvider(platform),
+                                  ),
                           ),
                         ),
 
@@ -263,53 +378,106 @@ class _HomePageState extends ConsumerState<HomePage> {
                           ),
                         ],
 
-                        // 3. Official Charts Shelf (with live Ximalaya multi-rank cluster pills!)
+                        // 3. Official Charts Shelf (with live Ximalaya cluster + channel board switching!)
                         if (toplists.isNotEmpty || !charts.hasValue) ...[
                           SliverPadding(
-                            padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 12),
+                            padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 10),
                             sliver: SliverToBoxAdapter(
                               child: isSpoken
-                                  ? Wrap(
+                                  ? Column(
                                       crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      alignment: WrapAlignment.spaceBetween,
-                                      spacing: 12,
-                                      runSpacing: 8,
+                                          CrossAxisAlignment.start,
+                                      spacing: 10,
                                       children: [
-                                        const _ShelfHeading(
-                                          title: '喜马拉雅排行榜',
-                                        ),
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
+                                        Wrap(
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          alignment:
+                                              WrapAlignment.spaceBetween,
+                                          spacing: 12,
+                                          runSpacing: 8,
                                           children: [
-                                            for (final (code, label)
-                                                in XimalayaClient.rankClusters)
-                                              Padding(
-                                                padding: const EdgeInsets.only(
-                                                  left: 6,
-                                                ),
-                                                child: SpringChoicePill(
-                                                  key: ValueKey(
-                                                    'xm-rank-$code',
-                                                  ),
-                                                  label: label,
-                                                  compact: true,
-                                                  autoCenter: false,
-                                                  selected:
-                                                      _selectedXmCluster ==
-                                                      code,
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 11,
-                                                        vertical: 5,
+                                            const _ShelfHeading(
+                                              title: '喜马拉雅排行榜',
+                                            ),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                for (final (code, label)
+                                                    in XimalayaClient
+                                                        .rankClusters)
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                          left: 6,
+                                                        ),
+                                                    child: SpringChoicePill(
+                                                      key: ValueKey(
+                                                        'xm-rank-$code',
                                                       ),
-                                                  onPressed: () => setState(
-                                                    () => _selectedXmCluster =
-                                                        code,
+                                                      label: label,
+                                                      compact: true,
+                                                      autoCenter: false,
+                                                      selected:
+                                                          _selectedXmCluster ==
+                                                          code,
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 11,
+                                                            vertical: 5,
+                                                          ),
+                                                      onPressed: () => setState(
+                                                        () =>
+                                                            _selectedXmCluster =
+                                                                code,
+                                                      ),
+                                                    ),
                                                   ),
-                                                ),
-                                              ),
+                                              ],
+                                            ),
                                           ],
+                                        ),
+                                        SizedBox(
+                                          height:
+                                              14 +
+                                              MediaQuery.textScalerOf(
+                                                innerContext,
+                                              ).scale(17),
+                                          child: ListView.separated(
+                                            scrollDirection: Axis.horizontal,
+                                            physics:
+                                                const BouncingScrollPhysics(),
+                                            itemCount: XimalayaClient
+                                                .rankCategories
+                                                .length,
+                                            separatorBuilder: (_, _) =>
+                                                const SizedBox(width: 6),
+                                            itemBuilder: (context, idx) {
+                                              final (catCode, catLabel) =
+                                                  XimalayaClient
+                                                      .rankCategories[idx];
+                                              return SpringChoicePill(
+                                                key: ValueKey(
+                                                  'xm-rank-cat-$catCode',
+                                                ),
+                                                label: catLabel,
+                                                compact: true,
+                                                selected:
+                                                    _selectedXmRankCategory ==
+                                                    catCode,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 11,
+                                                      vertical: 4,
+                                                    ),
+                                                onPressed: () => setState(
+                                                  () =>
+                                                      _selectedXmRankCategory =
+                                                          catCode,
+                                                ),
+                                              );
+                                            },
+                                          ),
                                         ),
                                       ],
                                     )
@@ -319,16 +487,69 @@ class _HomePageState extends ConsumerState<HomePage> {
                           SliverToBoxAdapter(
                             child: _PlaylistSection(
                               state: charts,
+                              shelfKey: isSpoken
+                                  ? (
+                                      'rank',
+                                      _selectedXmCluster,
+                                      _selectedXmRankCategory,
+                                    )
+                                  : null,
                               inset: hPad,
                               emptyText: isSpoken ? '暂无榜单' : '暂无歌单',
                               retry: () => isSpoken
                                   ? ref.invalidate(
-                                      _xmRankCluster(_selectedXmCluster),
+                                      _xmRankBoard((
+                                        _selectedXmCluster,
+                                        _selectedXmRankCategory,
+                                      )),
                                     )
                                   : ref.invalidate(_charts(platform)),
                             ),
                           ),
                         ],
+
+                        // 4. Multi-channel curated recommendation shelves (Ximalaya)
+                        if (isSpoken && channelSections.isNotEmpty)
+                          for (final section in channelSections) ...[
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 10),
+                              sliver: SliverToBoxAdapter(
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: _ShelfHeading(
+                                        title: section.title,
+                                      ),
+                                    ),
+                                    TonalButton(
+                                      key: ValueKey(
+                                        'xm-channel-more-${section.categoryName}',
+                                      ),
+                                      size: TonalButtonSize.compact,
+                                      label: '更多',
+                                      onPressed: () {
+                                        ref
+                                            .read(
+                                              exploreNavigationIntentProvider
+                                                  .notifier,
+                                            )
+                                            .openCategory(section.categoryName);
+                                        ref
+                                            .read(flowTabProvider.notifier)
+                                            .select(FlowTab.explore);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            SliverToBoxAdapter(
+                              child: PlaylistShelf(
+                                items: section.albums,
+                                inset: hPad,
+                              ),
+                            ),
+                          ],
                       ],
                     ),
                   ),
@@ -340,35 +561,72 @@ class _HomePageState extends ConsumerState<HomePage> {
 }
 
 /// The placeholder and live shelf share the same sizing rule. A slow
-/// response must not move a song the listener is already pressing.
-class _PlaylistSection extends StatelessWidget {
+/// response must not move a song the listener is already pressing, and
+/// switching shelf batches/boards retains the old cards until the new set
+/// resolves so `SpringSwap` cross-fades cleanly without placeholder flash.
+class _PlaylistSection extends StatefulWidget {
   const _PlaylistSection({
     required this.state,
     required this.inset,
     required this.retry,
     this.emptyText = '暂无歌单',
+    this.shelfKey,
   });
   final AsyncValue<List<PlaylistSummary>> state;
   final double inset;
   final VoidCallback retry;
   final String emptyText;
+  final Object? shelfKey;
+
+  @override
+  State<_PlaylistSection> createState() => _PlaylistSectionState();
+}
+
+class _PlaylistSectionState extends State<_PlaylistSection> {
+  List<PlaylistSummary>? _retainedItems;
+  Object? _retainedKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _absorb();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PlaylistSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _absorb();
+  }
+
+  void _absorb() {
+    if (widget.state.hasValue) {
+      _retainedItems = widget.state.value;
+      _retainedKey = widget.shelfKey;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final items =
+        widget.state.value ?? _retainedItems ?? const <PlaylistSummary>[];
+    final effectiveKey = widget.state.hasValue
+        ? widget.shelfKey
+        : _retainedKey;
     return PlaylistShelf(
-      items: state.value ?? const <PlaylistSummary>[],
-      inset: inset,
+      items: items,
+      inset: widget.inset,
+      contentKey: effectiveKey,
       placeholder: const _Placeholder(radius: FlowRadius.album),
-      empty: state.hasError
+      empty: widget.state.hasError && items.isEmpty
           ? Center(
               child: TonalButton(
                 label: '重新加载',
                 glyph: AppGlyphs.refresh,
-                onPressed: retry,
+                onPressed: widget.retry,
               ),
             )
-          : state.hasValue
-          ? Center(child: Text(emptyText))
+          : widget.state.hasValue && items.isEmpty
+          ? Center(child: Text(widget.emptyText))
           : null,
     );
   }
@@ -445,6 +703,169 @@ class _ShelfHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       Text(title, style: AppTextStyle.title3.of(context, emphasized: true));
+}
+
+/// Compact horizontal resume shelf showing cloud + local Ximalaya breakpoints.
+class _ContinueListeningShelf extends ConsumerWidget {
+  const _ContinueListeningShelf({required this.items, required this.inset});
+
+  final List<SpokenHistoryItem> items;
+  final double inset;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(playerControllerProvider.notifier);
+    final cs = context.colorScheme;
+    final cardHeight = 44 + MediaQuery.textScalerOf(context).scale(42);
+
+    return SizedBox(
+      height: cardHeight,
+      child: ListView.separated(
+        padding: EdgeInsets.symmetric(horizontal: inset),
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        itemBuilder: (context, idx) {
+          final item = items[idx];
+          final t = item.track;
+          final cover = t.resizedCover(256);
+          final ratio = item.completed ? 1.0 : item.ratio;
+          return SizedBox(
+            width: 268,
+            child: LiftedPress(
+              child: PressSurface(
+                key: ValueKey('xm-home-resume-${t.id}'),
+                fill: SurfaceLevel.card.colorOf(cs),
+                shape: AppShape.all(FlowRadius.card),
+                onPressed: () => controller.resumeSpokenEpisode(
+                  t,
+                  initialPosition: item.resumePosition,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Row(
+                    children: [
+                      ClipRSuperellipse(
+                        borderRadius: BorderRadius.circular(FlowRadius.thumbnail),
+                        child: SizedBox.square(
+                          dimension: 62,
+                          child: (cover != null && cover.isNotEmpty)
+                              ? MusicArtwork.network(
+                                  cover,
+                                  width: 62,
+                                  height: 62,
+                                )
+                              : ColoredBox(
+                                  color: cs.primary.withValues(alpha: 0.16),
+                                  child: Center(
+                                    child: GlyphIcon(
+                                      MusicGlyphs.volume,
+                                      size: 24,
+                                      color: cs.primary,
+                                    ),
+                                  ),
+                                ),
+                        ),
+                      ),
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              t.album.name.isNotEmpty ? t.album.name : t.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyle.subheadline.of(
+                                context,
+                                emphasized: true,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              t.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyle.caption2
+                                  .of(context)
+                                  .copyWith(color: cs.onSurfaceVariant),
+                            ),
+                            const SizedBox(height: 5),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    item.fromCloud && item.periodLabel != null
+                                        ? '${item.periodLabel} · ${item.progressLabel}'
+                                        : item.progressLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTextStyle.caption2
+                                        .of(context, emphasized: true)
+                                        .copyWith(color: cs.primary),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (ratio > 0) ...[
+                              const SizedBox(height: 4),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(2),
+                                child: SizedBox(
+                                  height: 2.5,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      ColoredBox(
+                                        color: cs.onSurface.withValues(
+                                          alpha: 0.10,
+                                        ),
+                                      ),
+                                      FractionallySizedBox(
+                                        alignment: Alignment.centerLeft,
+                                        widthFactor: ratio.clamp(0.03, 1.0),
+                                        child: ColoredBox(color: cs.primary),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (t.album.id > 0) ...[
+                        const SizedBox(width: 4),
+                        PressSurface(
+                          fill: Colors.transparent,
+                          shape: AppShape.circle,
+                          onPressed: () =>
+                              CollectionDetailPage.openAlbum(context, t.album),
+                          child: SizedBox(
+                            width: 30,
+                            height: 30,
+                            child: Center(
+                              child: GlyphIcon(
+                                AppGlyphs.chevronForward,
+                                size: 15,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _FeaturedFlowingHeroCard extends ConsumerStatefulWidget {

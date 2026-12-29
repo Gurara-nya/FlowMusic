@@ -341,6 +341,7 @@ class PlaylistSummary {
     this.description,
     this.updateFrequency,
     this.categoryTitle,
+    this.rankLabel,
     this.isFinished,
     this.score,
     this.isLikedList = false,
@@ -361,6 +362,7 @@ class PlaylistSummary {
   final String? description;
   final String? updateFrequency;
   final String? categoryTitle;
+  final String? rankLabel;
   final bool? isFinished;
   final double? score;
   final bool isLikedList;
@@ -388,6 +390,7 @@ class PlaylistSummary {
     }
     final unit = platform == MusicPlatformId.ximalaya ? '集' : '首';
     final parts = <String>[
+      if (rankLabel != null && rankLabel!.isNotEmpty) rankLabel!,
       if (creatorName != null && creatorName!.isNotEmpty) creatorName!,
       if (trackCount > 0) '$trackCount $unit',
       if (platform == MusicPlatformId.ximalaya && playCount >= 10000)
@@ -787,6 +790,163 @@ class SearchResultBundle {
   final List<PlaylistSummary> playlists;
   final List<AlbumRef> albums;
   final List<AnchorSummary> anchors;
+}
+
+@immutable
+class XimalayaSubcategory {
+  const XimalayaSubcategory({
+    required this.code,
+    required this.displayName,
+  });
+
+  final String code;
+  final String displayName;
+}
+
+@immutable
+class XimalayaMetaOption {
+  const XimalayaMetaOption({
+    required this.groupId,
+    required this.groupName,
+    required this.id,
+    required this.displayName,
+  });
+
+  final int groupId;
+  final String groupName;
+  final int id;
+  final String displayName;
+
+  String get token => '${groupId}_$id';
+}
+
+@immutable
+class XimalayaFilterGroup {
+  const XimalayaFilterGroup({
+    required this.id,
+    required this.name,
+    this.options = const [],
+  });
+
+  final int id;
+  final String name;
+  final List<XimalayaMetaOption> options;
+}
+
+@immutable
+class XimalayaCategoryMetadata {
+  const XimalayaCategoryMetadata({
+    required this.categoryId,
+    required this.pinyin,
+    required this.displayName,
+    this.subcategoryCode = '',
+    this.subcategories = const [],
+    this.filterGroups = const [],
+    this.hotWords = const [],
+  });
+
+  final int categoryId;
+  final String pinyin;
+  final String displayName;
+  final String subcategoryCode;
+  final List<XimalayaSubcategory> subcategories;
+  final List<XimalayaFilterGroup> filterGroups;
+  final List<String> hotWords;
+}
+
+@immutable
+class XimalayaCategoryPage {
+  const XimalayaCategoryPage({
+    this.albums = const [],
+    this.total = 0,
+    this.page = 1,
+    this.pageSize = 24,
+  });
+
+  final List<PlaylistSummary> albums;
+  final int total;
+  final int page;
+  final int pageSize;
+
+  bool get hasMore {
+    if (albums.isEmpty) return false;
+    if (total > 0) return page * pageSize < total;
+    return albums.length >= pageSize;
+  }
+}
+
+@immutable
+class XimalayaHomeChannelSection {
+  const XimalayaHomeChannelSection({
+    required this.title,
+    required this.categoryName,
+    this.categoryId,
+    this.albums = const [],
+  });
+
+  final String title;
+  final String categoryName;
+  final int? categoryId;
+  final List<PlaylistSummary> albums;
+}
+
+@immutable
+class XimalayaSearchFilter {
+  const XimalayaSearchFilter({
+    this.condition = 'relation',
+    this.freeOnly = false,
+    this.finishedOnly = false,
+    this.categoryId,
+  });
+
+  /// 'relation' (综合), 'play' (最多播放), 'recent' (最近更新)
+  final String condition;
+  final bool freeOnly;
+  final bool finishedOnly;
+  final int? categoryId;
+
+  bool get isDefault =>
+      condition == 'relation' &&
+      !freeOnly &&
+      !finishedOnly &&
+      categoryId == null;
+
+  XimalayaSearchFilter copyWith({
+    String? condition,
+    bool? freeOnly,
+    bool? finishedOnly,
+    int? categoryId,
+    bool clearCategory = false,
+  }) => XimalayaSearchFilter(
+    condition: condition ?? this.condition,
+    freeOnly: freeOnly ?? this.freeOnly,
+    finishedOnly: finishedOnly ?? this.finishedOnly,
+    categoryId: clearCategory ? null : (categoryId ?? this.categoryId),
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is XimalayaSearchFilter &&
+          condition == other.condition &&
+          freeOnly == other.freeOnly &&
+          finishedOnly == other.finishedOnly &&
+          categoryId == other.categoryId;
+
+  @override
+  int get hashCode =>
+      Object.hash(condition, freeOnly, finishedOnly, categoryId);
+}
+
+String formatClockSeconds(int totalSeconds) {
+  final sec = totalSeconds < 0 ? 0 : totalSeconds;
+  final h = sec ~/ 3600;
+  final m = (sec % 3600) ~/ 60;
+  final s = sec % 60;
+  if (h > 0) {
+    return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+  return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
 }
 
 String formatCompactCount(int count) {

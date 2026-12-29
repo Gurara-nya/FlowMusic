@@ -731,5 +731,322 @@ void main() {
         expect(nestedComments.single.replies.single.content, '神评二级回复');
       },
     );
+
+    test(
+      'parses cloud play history buckets, category metadata filters, paginated book finder, curated channels, advanced search and similar albums',
+      () async {
+        final capturedQueries = <String, Map<String, String>>{};
+        final mock = _MockXimalayaHttp((req) async {
+          final path = req.url.path;
+          capturedQueries[path] = req.url.queryParameters;
+          if (path == '/revision/time') {
+            return http.Response('1700000000000', 200);
+          }
+          if (path == '/revision/track/history/listen') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'today': [
+                      {
+                        'childId': 501,
+                        'itemId': 9001,
+                        'childTitle': '第12集 暗流涌动',
+                        'itemTitle': '深空纪元',
+                        'userName': '有声剧场',
+                        'length': 1800,
+                        'breakSecond': 750,
+                        'endedAt': 1700005000000,
+                        'itemCoverUrl': 'storages/history/cover1.jpg',
+                        'orderNo': 12,
+                      },
+                    ],
+                    'yesterday': [
+                      {
+                        'childId': 502,
+                        'itemId': 9002,
+                        'childTitle': '第1集 序章',
+                        'itemTitle': '晚间历史漫谈',
+                        'userName': '文史电台',
+                        'length': 600,
+                        'breakSecond': 598,
+                        'endedAt': 1699918000000,
+                      },
+                    ],
+                    'earlier': const [],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/revision/category/detailCategoryPageInfo') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'category': {
+                      'id': 3,
+                      'displayName': '有声书',
+                      'pinyin': 'youshengshu',
+                    },
+                    'subcategories': [
+                      {'code': 'reci232', 'displayValue': '悬疑'},
+                      {'code': 'wenxue', 'displayValue': '文学'},
+                    ],
+                    'metadata': [
+                      {
+                        'id': 6,
+                        'name': '人群',
+                        'metaValues': [
+                          {'id': 1488, 'displayName': '8090'},
+                        ],
+                      },
+                      {
+                        'id': 132,
+                        'name': '是否付费',
+                        'metaValues': [
+                          {'id': 2722, 'displayName': '免费'},
+                          {'id': 2721, 'displayName': '付费'},
+                        ],
+                      },
+                      {
+                        'id': 131,
+                        'name': '是否完本',
+                        'metaValues': [
+                          {'id': 2560, 'displayName': '已完本'},
+                          {'id': 2559, 'displayName': '连载中'},
+                        ],
+                      },
+                    ],
+                    'hotWord': ['诡秘之主', '盗墓笔记'],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/revision/category/queryCategoryPageAlbums') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'total': 2730,
+                    'albums': [
+                      {
+                        'albumId': 8801,
+                        'title': '猎罪者',
+                        'coverPath': 'storages/book/liezui.jpg',
+                        'anchorName': '有声的紫襟',
+                        'trackCount': 320,
+                        'playCount': 98000000,
+                        'isPaid': false,
+                        'isFinished': 2,
+                      },
+                    ],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/m-revision/page/index/queryIndexTabContent') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 0,
+                  'data': {
+                    'moduleContent': {
+                      'moduleRankDatas': [
+                        {
+                          'title': '音乐',
+                          'rankingContentInfoList': {
+                            'rankModuleInfoList': [
+                              {
+                                'id': 1,
+                                'albumInfo': {'id': 1, 'title': '白噪音'},
+                              },
+                            ],
+                          },
+                        },
+                        {
+                          'title': '相声',
+                          'rankingContentInfoList': {
+                            'rankModuleInfoList': [
+                              {
+                                'id': 9101,
+                                'albumInfo': {
+                                  'id': 9101,
+                                  'title': '郭德纲21年相声精选',
+                                  'cover': 'storages/xs/gdg.jpg',
+                                },
+                                'statCountInfo': {
+                                  'trackCount': 210,
+                                  'playCount': 55000000,
+                                },
+                                'anchorInfo': {'id': 10, 'nickName': '德云社'},
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/revision/explore/guessYouLike') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'ret': 200,
+                  'data': {
+                    'recommendInfoList': [
+                      {
+                        'albumId': 7702,
+                        'albumTitle': '第二批猜你喜欢好书',
+                        'albumTrackCount': 88,
+                      },
+                    ],
+                  },
+                }),
+              ),
+              200,
+            );
+          }
+          if (path == '/front/v1') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'album': {
+                    'docs': [
+                      {
+                        'id': 9001,
+                        'title': '当前专辑应被排除',
+                        'is_paid': false,
+                        'is_finished': 2,
+                      },
+                      {
+                        'id': 9009,
+                        'title': '三体同款硬科幻',
+                        'is_paid': false,
+                        'is_finished': 2,
+                        'tracks': 120,
+                        'play': 8800000,
+                        'albumRankList': {'showLabel': 'No.3 科幻畅销榜'},
+                      },
+                      {
+                        'id': 9010,
+                        'title': '付费连载应被过滤',
+                        'is_paid': true,
+                        'is_finished': 1,
+                      },
+                    ],
+                  },
+                  'track': {'docs': const []},
+                  'user': {'docs': const []},
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        });
+
+        final client = XimalayaClient(
+          httpClient: mock,
+          initialCookie: '1&_token=7788&session',
+        );
+
+        // 1. Cloud play history buckets & helpers
+        final history = await client.fetchCloudPlayHistory();
+        expect(history.length, 2);
+        expect(history.first.periodLabel, '今天');
+        expect(history.first.formattedBreakPosition, '12:30');
+        expect(history.first.resumePosition, const Duration(seconds: 750));
+        expect(history.first.toTrack().breakSecond, 750);
+        expect(history.last.periodLabel, '昨天');
+        expect(history.last.completed, isTrue);
+        expect(history.last.resumePosition, Duration.zero);
+
+        // 2. Category metadata priority & subcategories
+        final meta = await client.fetchCategoryMetadata('有声书');
+        expect(meta, isNotNull);
+        expect(meta!.subcategories.map((s) => s.code), ['reci232', 'wenxue']);
+        expect(meta.filterGroups.first.id, 131); // 是否完本 prioritized first
+        expect(meta.filterGroups[1].id, 132); // 是否付费 second
+        expect(meta.hotWords, ['诡秘之主', '盗墓笔记']);
+
+        // 3. Multi-dimensional filtered book finder page
+        final page = await client.fetchFilteredCategoryPage(
+          category: '有声书',
+          subcategoryCode: 'reci232',
+          metaSelections: const {131: 2560, 132: 2722},
+          sort: 3,
+          page: 1,
+          pageSize: 24,
+        );
+        expect(page.total, 2730);
+        expect(page.hasMore, isTrue);
+        expect(page.albums.single.name, '猎罪者');
+        expect(
+          capturedQueries['/revision/category/queryCategoryPageAlbums'],
+          containsPair('meta', '131_2560-132_2722'),
+        );
+        expect(
+          capturedQueries['/revision/category/queryCategoryPageAlbums'],
+          containsPair('sort', '2'),
+        );
+
+        // 4. Multi-channel Home recommendations
+        final channels = await client.fetchHomeCuratedChannels();
+        expect(channels.length, 1);
+        expect(channels.single.title, '相声评书精选');
+        expect(channels.single.categoryName, '相声评书');
+        expect(channels.single.albums.single.name, '郭德纲21年相声精选');
+
+        // 5. "换一批" paged Guess You Like
+        final batch2 = await client.fetchRecommendedPlaylistsPage(page: 2);
+        expect(batch2.single.name, '第二批猜你喜欢好书');
+        expect(
+          capturedQueries['/revision/explore/guessYouLike'],
+          containsPair('pageNum', '2'),
+        );
+
+        // 6. Advanced filtered search + rankLabel badge
+        final filteredSearch = await client.searchAdvanced(
+          '科幻',
+          filter: const XimalayaSearchFilter(
+            condition: 'play',
+            freeOnly: true,
+            finishedOnly: true,
+          ),
+        );
+        expect(filteredSearch.playlists.length, 2);
+        expect(filteredSearch.playlists.last.rankLabel, 'No.3 科幻畅销榜');
+        expect(
+          capturedQueries['/front/v1'],
+          containsPair('is_finished', '2'),
+        );
+        expect(
+          capturedQueries['/front/v1'],
+          containsPair('paidFilter', 'true'),
+        );
+
+        // 7. Similar albums ("以书找书") excludes self
+        final similar = await client.fetchSimilarAlbums(
+          9001,
+          title: '深空纪元',
+          tags: const ['付费', '科幻', '悬疑'],
+        );
+        expect(similar.any((a) => a.id == 9001), isFalse);
+        expect(similar.first.id, 9009);
+      },
+    );
   });
 }

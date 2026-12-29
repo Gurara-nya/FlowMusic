@@ -117,7 +117,7 @@ class FlowRelease {
 
 final releaseFeedProvider = Provider<ReleaseFeed>(
   (ref) => ReleaseFeed(
-    current: appBuildName ?? '1.9.1',
+    current: appBuildName ?? '1.10.0',
     target: UpdateTarget.current,
   ),
 );

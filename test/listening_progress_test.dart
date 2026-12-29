@@ -19,8 +19,10 @@ class _CloudHistoryClient extends FakeXimalayaClient {
   final List<(int trackId, int breakSec)> reported = [];
 
   @override
-  Future<List<XimalayaCloudHistoryEntry>> fetchCloudPlayHistory() async =>
-      cloudEntries;
+  Future<List<XimalayaCloudHistoryEntry>> fetchCloudPlayHistory({
+    int page = 1,
+    int pageSize = 50,
+  }) async => cloudEntries;
 
   @override
   Future<bool> reportCloudPlayProgress({
@@ -206,5 +208,61 @@ void main() {
           .toList(),
       containsAll([46217135, 46217136]),
     );
+  });
+
+  test('resumeSpokenEpisode hydrates album queue, preloads next page at boundary and persists repeat modes', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final xm = _CloudHistoryClient()..lockVipTracks = false;
+    final root = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        neteaseClientProvider.overrideWithValue(FakeNeteaseClient()),
+        ximalayaClientProvider.overrideWithValue(xm),
+        audioEngineEnabledProvider.overrideWithValue(false),
+      ],
+    );
+    addTearDown(root.dispose);
+
+    final player = root.read(playerControllerProvider.notifier);
+    // Resume episode 30 (last item on page 1 of a 75-episode album) without preloaded queue
+    await player.resumeSpokenEpisode(
+      const Track(
+        id: 9001030,
+        name: '第 30 集 · 星海航程',
+        artists: [ArtistRef(id: 81, name: '有声剧场')],
+        album: AlbumRef(
+          id: 9001,
+          name: '深空纪元有声剧',
+          platform: MusicPlatformId.ximalaya,
+        ),
+        durationMs: 1800000,
+        platform: MusicPlatformId.ximalaya,
+        orderNo: 30,
+      ),
+      initialPosition: const Duration(minutes: 6),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    final stateAfterHydrate = root.read(playerControllerProvider);
+    expect(stateAfterHydrate.currentTrack?.id, 9001030);
+    expect(stateAfterHydrate.currentIndex, 29);
+    // Page 1 (30) + eagerly preloaded Page 2 (30) = 60 episodes in queue!
+    expect(stateAfterHydrate.queue.length, 60);
+
+    await player.next();
+    expect(root.read(playerControllerProvider).currentTrack?.id, 9001031);
+
+    // Verify all 4 repeat modes cycle & persist cleanly
+    player.setRepeatMode(PlaybackRepeatMode.repeatOne);
+    expect(root.read(playerControllerProvider).repeatMode, PlaybackRepeatMode.repeatOne);
+    expect(prefs.getString('flow_player_repeat_mode_v1'), 'repeatOne');
+
+    player.cycleRepeatMode(announce: false);
+    expect(root.read(playerControllerProvider).repeatMode, PlaybackRepeatMode.sequential);
+    player.cycleRepeatMode(announce: false);
+    expect(root.read(playerControllerProvider).repeatMode, PlaybackRepeatMode.shuffle);
+    player.cycleRepeatMode(announce: false);
+    expect(root.read(playerControllerProvider).repeatMode, PlaybackRepeatMode.loopAll);
   });
 }

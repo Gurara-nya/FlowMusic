@@ -532,6 +532,21 @@ class NeteaseClient implements MusicProvider {
   }
 
   @override
+  Future<List<PlaylistSummary>> fetchRecommendedPlaylistsPage({
+    int limit = 18,
+    int page = 1,
+  }) => fetchRecommendedPlaylists(limit: limit);
+
+  @override
+  Future<List<PlaylistSummary>> fetchSimilarAlbums(
+    int albumId, {
+    required String title,
+    List<String> tags = const [],
+    String? categoryTitle,
+    int limit = 10,
+  }) async => const [];
+
+  @override
   Future<List<PlaylistSummary>> fetchSortedCategoryPlaylists({
     String category = '全部',
     int limit = 24,

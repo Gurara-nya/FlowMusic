@@ -72,16 +72,7 @@ class AlbumResumeRecord {
   final int durationMs;
   final int updatedAtMs;
 
-  String get formattedPosition {
-    final totalSec = math.max(0, positionMs ~/ 1000);
-    final h = totalSec ~/ 3600;
-    final m = (totalSec % 3600) ~/ 60;
-    final s = totalSec % 60;
-    if (h > 0) {
-      return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
-    }
-    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
-  }
+  String get formattedPosition => formatClockSeconds(positionMs ~/ 1000);
 
   Map<String, dynamic> toJson() => {
     'a': albumId,
@@ -118,6 +109,235 @@ class ListeningProgressState {
 
   TrackProgressRecord? trackOf(int trackId) => tracks[trackId];
   AlbumResumeRecord? albumOf(int albumId) => albums[albumId];
+}
+
+@immutable
+class SpokenHistoryItem {
+  const SpokenHistoryItem({
+    required this.track,
+    required this.breakSecond,
+    required this.durationSec,
+    required this.updatedAtMs,
+    this.periodLabel,
+    this.fromCloud = false,
+    this.completed = false,
+  });
+
+  final Track track;
+  final int breakSecond;
+  final int durationSec;
+  final int updatedAtMs;
+  final String? periodLabel;
+  final bool fromCloud;
+  final bool completed;
+
+  double get ratio =>
+      durationSec <= 0 ? 0.0 : (breakSecond / durationSec).clamp(0.0, 1.0);
+
+  Duration get resumePosition {
+    if (completed || breakSecond < 3) return Duration.zero;
+    if (durationSec > 15 && breakSecond >= durationSec - 5) {
+      return Duration.zero;
+    }
+    return Duration(seconds: breakSecond);
+  }
+
+  String get progressLabel {
+    if (completed) return '已听完';
+    if (breakSecond >= 3) {
+      final pct = durationSec > 0
+          ? ' · ${(ratio * 100).clamp(1, 99).round()}%'
+          : '';
+      return '已听 ${formatClockSeconds(breakSecond)}$pct';
+    }
+    return '刚刚收听';
+  }
+}
+
+/// Fetches the signed-in user's Ximalaya cloud listening history and
+/// automatically merges newer breakpoints into [listeningProgressProvider].
+final ximalayaCloudHistoryProvider =
+    FutureProvider<List<XimalayaCloudHistoryEntry>>((ref) async {
+      final uid = ref.watch(
+        appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid),
+      );
+      if (uid == null) return const [];
+      final entries = await ref
+          .watch(ximalayaClientProvider)
+          .fetchCloudPlayHistory();
+      if (ref.mounted && entries.isNotEmpty) {
+        Future.microtask(() {
+          if (ref.mounted) {
+            ref
+                .read(listeningProgressProvider.notifier)
+                .mergeCloudHistory(entries);
+          }
+        });
+      }
+      return entries;
+    });
+
+/// Merges Ximalaya cloud history entries with local recent spoken tracks and
+/// local breakpoint progress into one deduplicated, newest-first timeline.
+List<SpokenHistoryItem> mergeSpokenHistory({
+  required List<XimalayaCloudHistoryEntry> cloud,
+  required List<Track> localRecent,
+  required ListeningProgressState progress,
+}) {
+  final now = DateTime.now();
+  final todayStart = DateTime(now.year, now.month, now.day);
+  final yesterdayStart = todayStart.subtract(const Duration(days: 1));
+
+  String? periodFromMs(int ms) {
+    if (ms <= 0) return null;
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    if (!dt.isBefore(todayStart)) return '今天';
+    if (!dt.isBefore(yesterdayStart)) return '昨天';
+    return '更早';
+  }
+
+  final byTrackId = <int, SpokenHistoryItem>{};
+  final sortRank = <int, int>{};
+
+  for (var i = 0; i < cloud.length; i++) {
+    final c = cloud[i];
+    if (c.trackId <= 0) continue;
+    final localProg = progress.trackOf(c.trackId);
+    final useLocalProg =
+        localProg != null &&
+        (c.updatedAtMs <= 0 || localProg.updatedAtMs >= c.updatedAtMs);
+    final durSec = math.max(
+      c.durationSec,
+      localProg != null ? localProg.durationMs ~/ 1000 : 0,
+    );
+    final breakSec = useLocalProg
+        ? (localProg.positionMs ~/ 1000)
+        : c.breakSecond;
+    final completed = useLocalProg ? localProg.completed : c.completed;
+    final effectiveTs = math.max(c.updatedAtMs, localProg?.updatedAtMs ?? 0);
+    final track = c.toTrack();
+    byTrackId[c.trackId] = SpokenHistoryItem(
+      track: Track(
+        id: track.id,
+        name: track.name,
+        artists: track.artists,
+        album: track.album,
+        durationMs: durSec * 1000,
+        platform: MusicPlatformId.ximalaya,
+        orderNo: track.orderNo,
+        isPaid: track.isPaid,
+        isFree: track.isFree,
+        breakSecond: breakSec > 0 ? breakSec : null,
+      ),
+      breakSecond: breakSec,
+      durationSec: durSec,
+      updatedAtMs: effectiveTs,
+      periodLabel: c.periodLabel,
+      fromCloud: true,
+      completed: completed,
+    );
+    // Preserve server bucket ordering when timestamps are missing.
+    final bucketBoost = switch (c.periodGroup) {
+      'today' => 300000,
+      'yesterday' => 200000,
+      _ => 100000,
+    };
+    sortRank[c.trackId] = bucketBoost - i;
+  }
+
+  for (var i = 0; i < localRecent.length; i++) {
+    final t = localRecent[i];
+    if (t.platform != MusicPlatformId.ximalaya || t.id <= 0) continue;
+    final prog = progress.trackOf(t.id);
+    final existing = byTrackId[t.id];
+    final durSec = math.max(
+      t.durationMs ~/ 1000,
+      math.max(
+        existing?.durationSec ?? 0,
+        prog != null ? prog.durationMs ~/ 1000 : 0,
+      ),
+    );
+    final localPosSec = prog != null
+        ? (prog.positionMs ~/ 1000)
+        : (t.breakSecond ?? 0);
+    final localTs = prog?.updatedAtMs ?? 0;
+
+    if (existing != null) {
+      final preferLocal = localTs > existing.updatedAtMs;
+      byTrackId[t.id] = SpokenHistoryItem(
+        track: Track(
+          id: t.id,
+          name: t.name.isNotEmpty ? t.name : existing.track.name,
+          artists: t.artists.isNotEmpty ? t.artists : existing.track.artists,
+          album: AlbumRef(
+            id: t.album.id > 0 ? t.album.id : existing.track.album.id,
+            name: t.album.name.isNotEmpty
+                ? t.album.name
+                : existing.track.album.name,
+            coverUrl: t.album.coverUrl ?? existing.track.album.coverUrl,
+            artistName: t.album.artistName ?? existing.track.album.artistName,
+            platform: MusicPlatformId.ximalaya,
+          ),
+          durationMs: durSec * 1000,
+          platform: MusicPlatformId.ximalaya,
+          orderNo: t.orderNo ?? existing.track.orderNo,
+          isPaid: t.isPaid || existing.track.isPaid,
+          isFree: t.isFree && existing.track.isFree,
+          isVipFree: t.isVipFree,
+          breakSecond: preferLocal
+              ? (localPosSec > 0 ? localPosSec : null)
+              : (existing.breakSecond > 0 ? existing.breakSecond : null),
+        ),
+        breakSecond: preferLocal ? localPosSec : existing.breakSecond,
+        durationSec: durSec,
+        updatedAtMs: math.max(localTs, existing.updatedAtMs),
+        periodLabel: preferLocal
+            ? (periodFromMs(localTs) ?? existing.periodLabel)
+            : existing.periodLabel,
+        fromCloud: true,
+        completed: preferLocal ? (prog?.completed ?? false) : existing.completed,
+      );
+    } else {
+      byTrackId[t.id] = SpokenHistoryItem(
+        track: t,
+        breakSecond: localPosSec,
+        durationSec: durSec,
+        updatedAtMs: localTs,
+        periodLabel: periodFromMs(localTs),
+        fromCloud: false,
+        completed: prog?.completed ?? false,
+      );
+      sortRank[t.id] = 250000 - i;
+    }
+  }
+
+  final items = byTrackId.values.toList();
+  items.sort((a, b) {
+    if (a.updatedAtMs != b.updatedAtMs &&
+        (a.updatedAtMs > 0 || b.updatedAtMs > 0)) {
+      return b.updatedAtMs.compareTo(a.updatedAtMs);
+    }
+    return (sortRank[b.track.id] ?? 0).compareTo(sortRank[a.track.id] ?? 0);
+  });
+  return items;
+}
+
+/// Deduplicates a spoken listening timeline by album so Home's "继续收听"
+/// shelf shows one resume card per audiobook/podcast (most recent episode).
+List<SpokenHistoryItem> latestPerAlbumHistory(
+  List<SpokenHistoryItem> timeline, {
+  int limit = 10,
+}) {
+  final seenAlbums = <int>{};
+  final out = <SpokenHistoryItem>[];
+  for (final item in timeline) {
+    final key = item.track.album.id > 0 ? item.track.album.id : -item.track.id;
+    if (seenAlbums.add(key)) {
+      out.add(item);
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
 }
 
 final listeningProgressProvider =
@@ -266,6 +486,12 @@ class ListeningProgressNotifier extends Notifier<ListeningProgressState> {
     if (!_xmClient.hasLoginCookie) return 0;
     final remote = await _xmClient.fetchCloudPlayHistory();
     if (!ref.mounted || remote.isEmpty) return 0;
+    return mergeCloudHistory(remote);
+  }
+
+  /// Merges already-fetched [remote] cloud history records into local progress.
+  int mergeCloudHistory(List<XimalayaCloudHistoryEntry> remote) {
+    if (remote.isEmpty) return 0;
 
     final nextTracks = <int, TrackProgressRecord>{...state.tracks};
     final nextAlbums = <int, AlbumResumeRecord>{...state.albums};
@@ -298,6 +524,7 @@ class ListeningProgressNotifier extends Notifier<ListeningProgressState> {
           nextAlbums[item.albumId] = AlbumResumeRecord(
             albumId: item.albumId,
             trackId: item.trackId,
+            orderNo: item.orderNo,
             trackTitle: item.trackTitle,
             positionMs: posMs,
             durationMs: durationMs,

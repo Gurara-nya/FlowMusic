@@ -624,6 +624,7 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
   }) {
     final spoken = playback.isSpokenTrack;
     final single = playback.repeatMode == PlaybackRepeatMode.repeatOne;
+    final sequential = playback.repeatMode == PlaybackRepeatMode.sequential;
     final shuffled = playback.repeatMode == PlaybackRepeatMode.shuffle;
     final dock = DockLayout(widget.dock);
     return [
@@ -691,11 +692,13 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
                   controller.seekRelative(const Duration(seconds: 15)),
             )
           : _TransportGlowIcon(
-              glyph: single ? MusicGlyphs.repeatOne : MusicGlyphs.repeat,
+              glyph: single
+                  ? MusicGlyphs.repeatOne
+                  : (sequential ? MusicGlyphs.sequential : MusicGlyphs.repeat),
               size: 23,
               boxSize: 42,
               alpha: .85,
-              active: single,
+              active: single || sequential,
               tooltip: single ? '恢复列表循环' : '单曲循环',
               onPressed: controller.toggleRepeatOne,
             ),

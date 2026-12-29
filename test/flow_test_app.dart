@@ -215,6 +215,9 @@ const sampleSpokenAlbums = <PlaylistSummary>[
     playCount: 9500000,
     creatorName: '有声剧场',
     description: '多人精品科幻有声剧。',
+    isFinished: false,
+    isPaid: true,
+    isVip: true,
     isAlbum: true,
     platform: MusicPlatformId.ximalaya,
   ),
@@ -225,14 +228,34 @@ const sampleSpokenAlbums = <PlaylistSummary>[
     playCount: 4100000,
     creatorName: '文史电台',
     description: '轻松聊透历史脉络。',
+    isFinished: true,
+    isPaid: false,
+    isVip: false,
     isAlbum: true,
     platform: MusicPlatformId.ximalaya,
   ),
 ];
 
+const sampleSimilarSpokenAlbum = PlaylistSummary(
+  id: 9003,
+  name: '群星往事多人剧',
+  trackCount: 58,
+  playCount: 6200000,
+  creatorName: '星云社',
+  description: '硬科幻完本免费多人剧。',
+  isFinished: true,
+  isPaid: false,
+  isVip: false,
+  isAlbum: true,
+  platform: MusicPlatformId.ximalaya,
+);
+
 /// Deterministic offline Ximalaya provider for widget and JumpWatch tests.
 class FakeXimalayaClient extends XimalayaClient {
-  FakeXimalayaClient({super.initialCookie});
+  FakeXimalayaClient({
+    super.initialCookie,
+    this.cloudHistory = const [],
+  });
 
   /// 1x1 transparent PNG for deterministic offline QR sheet tests.
   static final Uint8List tinyPng = base64Decode(
@@ -241,6 +264,7 @@ class FakeXimalayaClient extends XimalayaClient {
 
   bool lockVipTracks = true;
   final Set<int> cloudSubscribedIds = {9002};
+  List<XimalayaCloudHistoryEntry> cloudHistory;
 
   @override
   Future<XimalayaQrTicket> createQrLoginTicket() async =>
@@ -283,8 +307,10 @@ class FakeXimalayaClient extends XimalayaClient {
   }
 
   @override
-  Future<List<XimalayaCloudHistoryEntry>> fetchCloudPlayHistory() async =>
-      const [];
+  Future<List<XimalayaCloudHistoryEntry>> fetchCloudPlayHistory({
+    int page = 1,
+    int pageSize = 50,
+  }) async => hasLoginCookie ? cloudHistory : const [];
 
   @override
   Future<bool> reportCloudPlayProgress({
@@ -299,7 +325,37 @@ class FakeXimalayaClient extends XimalayaClient {
   @override
   Future<List<PlaylistSummary>> fetchRecommendedPlaylists({
     int limit = 18,
-  }) async => sampleSpokenAlbums.take(limit).toList();
+  }) => fetchRecommendedPlaylistsPage(limit: limit, page: 1);
+
+  @override
+  Future<List<PlaylistSummary>> fetchRecommendedPlaylistsPage({
+    int limit = 18,
+    int page = 1,
+  }) async {
+    if (page % 2 == 0) {
+      return [sampleSimilarSpokenAlbum, ...sampleSpokenAlbums.reversed]
+          .take(limit)
+          .toList();
+    }
+    return sampleSpokenAlbums.take(limit).toList();
+  }
+
+  @override
+  Future<List<XimalayaHomeChannelSection>> fetchHomeCuratedChannels() async =>
+      const [
+        XimalayaHomeChannelSection(
+          title: '有声书精选',
+          categoryName: '有声书',
+          categoryId: 3,
+          albums: sampleSpokenAlbums,
+        ),
+        XimalayaHomeChannelSection(
+          title: '历史精选',
+          categoryName: '历史',
+          categoryId: 9,
+          albums: [sampleSimilarSpokenAlbum],
+        ),
+      ];
 
   @override
   Future<List<Track>> fetchRecommendedSongs({int limit = 24}) async =>
@@ -327,15 +383,152 @@ class FakeXimalayaClient extends XimalayaClient {
     String clusterCode, {
     String categoryCode = 'all',
     int limit = 24,
-  }) async => fetchToplists();
+  }) async {
+    if (categoryCode == 'youshengshu') {
+      return const [sampleSimilarSpokenAlbum];
+    }
+    return fetchToplists();
+  }
 
   @override
-  Future<List<String>> fetchHotSearchKeywords() async => const [
-    '深空纪元',
-    '历史漫谈',
-    '科幻有声书',
-    '相声精选',
-  ];
+  Future<List<String>> fetchHotSearchKeywords() =>
+      fetchHotSearchKeywordsForCategory('全部');
+
+  @override
+  Future<List<String>> fetchHotSearchKeywordsForCategory(
+    String category,
+  ) async {
+    if (category == '有声书') {
+      return const ['深空纪元', '诡秘之主', '科幻有声书'];
+    }
+    return const [
+      '深空纪元',
+      '历史漫谈',
+      '科幻有声书',
+      '相声精选',
+    ];
+  }
+
+  @override
+  Future<XimalayaCategoryMetadata?> fetchCategoryMetadata(
+    String category, {
+    String subcategoryCode = '',
+  }) async {
+    if (category == '全部') return null;
+    return XimalayaCategoryMetadata(
+      categoryId: 3,
+      pinyin: 'youshengshu',
+      displayName: category,
+      subcategoryCode: subcategoryCode,
+      subcategories: const [
+        XimalayaSubcategory(code: 'reci232', displayName: '悬疑'),
+        XimalayaSubcategory(code: 'wenxue', displayName: '文学'),
+      ],
+      filterGroups: const [
+        XimalayaFilterGroup(
+          id: 131,
+          name: '是否完本',
+          options: [
+            XimalayaMetaOption(
+              groupId: 131,
+              groupName: '是否完本',
+              id: 2560,
+              displayName: '已完本',
+            ),
+            XimalayaMetaOption(
+              groupId: 131,
+              groupName: '是否完本',
+              id: 2559,
+              displayName: '连载中',
+            ),
+          ],
+        ),
+        XimalayaFilterGroup(
+          id: 132,
+          name: '是否付费',
+          options: [
+            XimalayaMetaOption(
+              groupId: 132,
+              groupName: '是否付费',
+              id: 2722,
+              displayName: '免费',
+            ),
+            XimalayaMetaOption(
+              groupId: 132,
+              groupName: '是否付费',
+              id: 2721,
+              displayName: '付费',
+            ),
+          ],
+        ),
+        XimalayaFilterGroup(
+          id: 272,
+          name: '播讲形式',
+          options: [
+            XimalayaMetaOption(
+              groupId: 272,
+              groupName: '播讲形式',
+              id: 4363,
+              displayName: '多人播',
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<XimalayaCategoryPage> fetchFilteredCategoryPage({
+    required String category,
+    String subcategoryCode = '',
+    Map<int, int> metaSelections = const {},
+    int sort = 1,
+    int page = 1,
+    int pageSize = 24,
+  }) async {
+    var pool = <PlaylistSummary>[
+      ...sampleSpokenAlbums,
+      sampleSimilarSpokenAlbum,
+    ];
+    if (metaSelections[131] == 2560) {
+      pool = pool.where((a) => a.isFinished == true).toList();
+    }
+    if (metaSelections[132] == 2722) {
+      pool = pool.where((a) => !a.isPaid && !a.isVip).toList();
+    }
+    if (subcategoryCode == 'reci232') {
+      pool = [sampleSimilarSpokenAlbum];
+    }
+    if (sort == 2) {
+      pool = pool.reversed.toList();
+    }
+    if (page == 2) {
+      return XimalayaCategoryPage(
+        albums: const [
+          PlaylistSummary(
+            id: 9004,
+            name: '第二页精选有声书',
+            trackCount: 30,
+            creatorName: '流光演播室',
+            isFinished: true,
+            isAlbum: true,
+            platform: MusicPlatformId.ximalaya,
+          ),
+        ],
+        total: 30,
+        page: 2,
+        pageSize: pageSize,
+      );
+    }
+    return XimalayaCategoryPage(
+      albums: pool,
+      total: category == '有声书' && metaSelections.isEmpty && subcategoryCode.isEmpty
+          ? 30
+          : pool.length,
+      page: page,
+      pageSize: pageSize,
+    );
+  }
 
   @override
   Future<List<PlaylistSummary>> fetchCategoryPlaylists({
@@ -372,21 +565,51 @@ class FakeXimalayaClient extends XimalayaClient {
     String keyword, {
     int limit = 30,
     int offset = 0,
-  }) async => SearchResultBundle(
-    playlists: sampleSpokenAlbums,
-    tracks: sampleSpokenTracks,
-    anchors: sampleSpokenAnchors,
-    albums: [
-      for (final a in sampleSpokenAlbums)
-        AlbumRef(
-          id: a.id,
-          name: a.name,
-          artistName: a.creatorName,
-          size: a.trackCount,
-          platform: MusicPlatformId.ximalaya,
-        ),
-    ],
-  );
+  }) => searchAdvanced(keyword, limit: limit, offset: offset);
+
+  @override
+  Future<SearchResultBundle> searchAdvanced(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+    XimalayaSearchFilter filter = const XimalayaSearchFilter(),
+  }) async {
+    var playlists = [...sampleSpokenAlbums];
+    if (filter.freeOnly) {
+      playlists = playlists.where((a) => !a.isPaid && !a.isVip).toList();
+    }
+    if (filter.finishedOnly) {
+      playlists = playlists.where((a) => a.isFinished == true).toList();
+    }
+    var tracks = [...sampleSpokenTracks];
+    if (filter.freeOnly) {
+      tracks = tracks.where((t) => !t.isPaid || t.isFree).toList();
+    }
+    return SearchResultBundle(
+      playlists: playlists,
+      tracks: tracks,
+      anchors: sampleSpokenAnchors,
+      albums: [
+        for (final a in playlists)
+          AlbumRef(
+            id: a.id,
+            name: a.name,
+            artistName: a.creatorName,
+            size: a.trackCount,
+            platform: MusicPlatformId.ximalaya,
+          ),
+      ],
+    );
+  }
+
+  @override
+  Future<List<PlaylistSummary>> fetchSimilarAlbums(
+    int albumId, {
+    required String title,
+    List<String> tags = const [],
+    String? categoryTitle,
+    int limit = 10,
+  }) async => const [sampleSimilarSpokenAlbum];
 
   @override
   Future<CollectionDetailData> fetchAlbumPage(

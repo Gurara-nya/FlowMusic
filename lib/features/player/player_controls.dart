@@ -916,6 +916,13 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
         : (playback.sleepRemainingMinutes != null
               ? ' · ${playback.sleepRemainingMinutes}m'
               : '');
+    final modeSuffix = switch (playback.repeatMode) {
+      PlaybackRepeatMode.repeatOne => ' · 单曲循环',
+      PlaybackRepeatMode.sequential => ' · 顺序',
+      PlaybackRepeatMode.shuffle when spoken => ' · 随机',
+      _ => '',
+    };
+    final activeSuffix = sleepSuffix.isNotEmpty ? sleepSuffix : modeSuffix;
 
     final String fullLabel;
     final String badge;
@@ -928,10 +935,10 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
             AudioQualityLevel.higher => '较高 64k',
             _ => '高清 128k',
           };
-      fullLabel = '$qText · $rateLabel$sleepSuffix';
+      fullLabel = '$qText · $rateLabel$activeSuffix';
       badge = compact
-          ? '$rateLabel$sleepSuffix'
-          : (playback.hasSleepTimer ? '$rateLabel$sleepSuffix' : fullLabel);
+          ? '$rateLabel$activeSuffix'
+          : (activeSuffix.isNotEmpty ? '$rateLabel$activeSuffix' : fullLabel);
     } else {
       final baseLabel =
           playback.streamInfo?.badgeText ??
@@ -999,6 +1006,17 @@ class _OpticalQualityMenuButton extends ConsumerWidget {
                 onPressed: () => controller.switchQuality(q),
               ),
           ],
+          for (final mode in const [
+            PlaybackRepeatMode.loopAll,
+            PlaybackRepeatMode.repeatOne,
+            PlaybackRepeatMode.sequential,
+            PlaybackRepeatMode.shuffle,
+          ])
+            PopupMenuItem(
+              label: '模式 · ${mode.label}',
+              checked: playback.repeatMode == mode,
+              onPressed: () => controller.setRepeatMode(mode, announce: true),
+            ),
           if (playback.hasSleepTimer)
             PopupMenuItem(
               label: '睡眠 · 关闭定时',
