@@ -166,7 +166,7 @@ void main() {
       final position = tester.state<ScrollableState>(scroller).position;
       position.jumpTo(position.maxScrollExtent);
       await app.run(260);
-      final finalItem = find.text('云音乐飙升榜').first;
+      final finalItem = find.text('深空纪元有声剧').first;
       expect(tester.getBottomLeft(finalItem).dy, lessThan(bottom - 12));
       expect(finalItem.hitTestable(), findsOneWidget);
       position.jumpTo(0);
@@ -245,13 +245,13 @@ void main() {
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await app.state.read(appSettingsProvider.notifier).setTextScale(1.35);
       for (final tab in [
-        FlowTab.explore,
-        FlowTab.library,
+        FlowTab.netease,
+        FlowTab.ximalaya,
         FlowTab.settings,
         FlowTab.home,
       ]) {
         await app.go(tab, 620);
-        if (tab == FlowTab.explore) {
+        if (tab == FlowTab.netease) {
           tester.view.viewInsets = const FakeViewPadding(bottom: 260);
           await app.run(660);
           tester.view.resetViewInsets();

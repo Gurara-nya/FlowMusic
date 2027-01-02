@@ -67,6 +67,7 @@ class PlaybackState {
     this.sleepRemainingMinutes,
     this.likedTracks = const [],
     this.recentTracks = const [],
+    this.localPlayTimestamps = const {},
   });
 
   final Track? currentTrack;
@@ -93,6 +94,7 @@ class PlaybackState {
   final int? sleepRemainingMinutes;
   final List<Track> likedTracks;
   final List<Track> recentTracks;
+  final Map<String, int> localPlayTimestamps;
 
   bool get hasTrack => currentTrack != null;
   bool get isSpokenTrack => currentTrack?.platform == MusicPlatformId.ximalaya;
@@ -143,6 +145,7 @@ class PlaybackState {
     bool clearSleepMinutes = false,
     List<Track>? likedTracks,
     List<Track>? recentTracks,
+    Map<String, int>? localPlayTimestamps,
   }) {
     return PlaybackState(
       currentTrack: currentTrack ?? this.currentTrack,
@@ -172,6 +175,7 @@ class PlaybackState {
           : (sleepRemainingMinutes ?? this.sleepRemainingMinutes),
       likedTracks: likedTracks ?? this.likedTracks,
       recentTracks: recentTracks ?? this.recentTracks,
+      localPlayTimestamps: localPlayTimestamps ?? this.localPlayTimestamps,
     );
   }
 }
@@ -183,6 +187,14 @@ final playbackOutputFactoryProvider = Provider<PlaybackOutput Function()>(
 
 final playerControllerProvider =
     NotifierProvider<PlayerController, PlaybackState>(PlayerController.new);
+
+/// Incremented when an OS media notification or home-screen widget tap requests
+/// expanding the NowPlayingPage sheet into full view.
+final ValueNotifier<int> playerSurfaceExpandSignal = ValueNotifier<int>(0);
+
+void requestExpandPlayerSurface() {
+  playerSurfaceExpandSignal.value++;
+}
 
 /// These snapshots deliberately exclude the playback clock. Only a seek bar
 /// or a lyric painter should invalidate when the audio engine reports a tick.
@@ -199,6 +211,8 @@ final playerPresentationProvider = Provider<PlaybackState>((ref) {
         s.playbackRate,
         s.repeatMode,
         s.streamInfo,
+        s.lyrics,
+        s.isLoadingLyrics,
         s.comments,
         s.isLoadingComments,
         s.errorMessage,
@@ -215,7 +229,12 @@ final playerPresentationProvider = Provider<PlaybackState>((ref) {
 final libraryPresentationProvider = Provider<PlaybackState>((ref) {
   ref.watch(
     playerControllerProvider.select(
-      (s) => (s.currentTrack, s.likedTracks, s.recentTracks),
+      (s) => (
+        s.currentTrack,
+        s.likedTracks,
+        s.recentTracks,
+        s.localPlayTimestamps,
+      ),
     ),
   );
   return ref.read(playerControllerProvider);
@@ -224,6 +243,8 @@ final libraryPresentationProvider = Provider<PlaybackState>((ref) {
 class PlayerController extends Notifier<PlaybackState> {
   static const _kLikedKey = 'flow_local_liked_tracks_v1';
   static const _kRecentKey = 'flow_local_recent_tracks_v1';
+  static const _kRecentTsKey = 'flow_local_recent_ts_v1';
+  static const _kLastSessionKey = 'flow_last_playback_session_v1';
   static const _kVolumeKey = 'flow_player_volume_v1';
   static const _kRepeatModeKey = 'flow_player_repeat_mode_v1';
   static const _kLegacySpokenShelfKey = 'flow_spoken_shelf_v1';
@@ -243,6 +264,13 @@ class PlayerController extends Notifier<PlaybackState> {
   int _trackStartedAtMs = 0;
   int _lastLocalProgressMs = 0;
   int _lastCloudProgressMs = 0;
+  int _lastSessionSaveMs = 0;
+  int _lastSessionUpdatedAtMs = 0;
+  int _streamResolvedAtMs = 0;
+  bool _sessionEstablished = false;
+  String? _autoRecoveredTrackKey;
+  bool _hasExplicitSessionSnapshot = false;
+  static const int _kStaleStreamRefreshMs = 12 * 60 * 1000;
   Timer? _persistVolume;
   Timer? _sleepTickTimer;
   int? _sleepDeadlineEpochMs;
@@ -262,6 +290,7 @@ class PlayerController extends Notifier<PlaybackState> {
     }
     var liked = _decodeTrackList(prefs.getString(_kLikedKey));
     var recent = _decodeTrackList(prefs.getString(_kRecentKey));
+    final recentTs = _decodeTimestampMap(prefs.getString(_kRecentTsKey));
 
     if (prefs.getBool(_kLegacyEpisodesMigratedKey) != true) {
       final migrated = _migrateLegacySpokenEpisodes(prefs, liked, recent);
@@ -269,12 +298,50 @@ class PlayerController extends Notifier<PlaybackState> {
       recent = migrated.recent;
     }
 
-    final initialTrack = recent.firstOrNull;
+    final savedSession = _decodeSessionSnapshot(
+      prefs.getString(_kLastSessionKey),
+    );
+    _hasExplicitSessionSnapshot = savedSession != null;
+    _lastSessionUpdatedAtMs = savedSession?.updatedAtMs ?? 0;
+
+    Track? initialTrack = savedSession?.track ?? recent.firstOrNull;
+    List<Track> initialQueue = recent;
+    int initialIndex = recent.isEmpty ? -1 : 0;
+    if (initialTrack != null) {
+      final found = recent.indexOf(initialTrack);
+      if (found >= 0) {
+        initialIndex = found;
+      } else {
+        initialQueue = List<Track>.unmodifiable([initialTrack, ...recent]);
+        initialIndex = 0;
+      }
+    }
+
+    Duration initialDuration = initialTrack?.duration ?? Duration.zero;
+    if (savedSession != null &&
+        savedSession.durationMs > initialDuration.inMilliseconds) {
+      initialDuration = Duration(milliseconds: savedSession.durationMs);
+    }
+
+    Duration initialPosition = Duration.zero;
+    if (savedSession != null && savedSession.track == initialTrack) {
+      final maxMs = initialDuration.inMilliseconds;
+      final posMs = savedSession.positionMs;
+      if (posMs >= 1000 && (maxMs <= 0 || posMs < maxMs - 3000)) {
+        initialPosition = Duration(milliseconds: posMs);
+      }
+    } else if (initialTrack != null &&
+        initialTrack.platform == MusicPlatformId.ximalaya) {
+      initialPosition = ref
+          .read(listeningProgressProvider.notifier)
+          .resumeOffsetFor(initialTrack);
+    }
+
     final initialRate = initialTrack?.platform == MusicPlatformId.ximalaya
         ? (prefs.getDouble('flow_spoken_playback_rate') ?? 1.0).clamp(0.5, 3.0)
         : 1.0;
     timeline = PlaybackTimeline()
-      ..reset(initialTrack?.duration ?? Duration.zero)
+      ..reset(initialDuration, position: initialPosition)
       ..setRate(initialRate);
     ref.onDispose(() {
       _loadGeneration++;
@@ -289,6 +356,16 @@ class PlayerController extends Notifier<PlaybackState> {
     });
     if (initialTrack != null) {
       unawaited(_syncCoverHue(initialTrack));
+      Future.microtask(() {
+        if (!ref.mounted || state.currentTrack != initialTrack) return;
+        unawaited(
+          _loadText(
+            initialTrack,
+            _metadataGeneration,
+            ref.read(appSettingsProvider).preferAmllTtml,
+          ),
+        );
+      });
     }
 
     return PlaybackState(
@@ -297,10 +374,12 @@ class PlayerController extends Notifier<PlaybackState> {
       repeatMode: savedRepeatMode,
       likedTracks: liked,
       recentTracks: recent,
+      localPlayTimestamps: recentTs,
       currentTrack: initialTrack,
-      queue: recent,
-      currentIndex: recent.isEmpty ? -1 : 0,
-      duration: initialTrack?.duration ?? Duration.zero,
+      queue: initialQueue,
+      currentIndex: initialIndex,
+      position: initialPosition,
+      duration: initialDuration,
     );
   }
 
@@ -373,12 +452,19 @@ class PlayerController extends Notifier<PlaybackState> {
     bool completed = false,
   }) {
     final track = state.currentTrack;
-    if (track == null || track.platform != MusicPlatformId.ximalaya) return;
+    if (track == null) return;
     final pos = timeline.position;
     final dur = state.duration > Duration.zero
         ? state.duration
         : track.duration;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _saveLastSessionSnapshot(
+      track,
+      position: completed ? Duration.zero : pos,
+      duration: dur,
+      nowMs: nowMs,
+    );
+    if (track.platform != MusicPlatformId.ximalaya) return;
     final playedSec = _trackStartedAtMs > 0
         ? max(1, (nowMs - _trackStartedAtMs) ~/ 1000)
         : pos.inSeconds;
@@ -407,16 +493,24 @@ class PlayerController extends Notifier<PlaybackState> {
     pollInterval: PlaybackTimeline.pollInterval,
     onSample: (position) {
       if (!_current(token)) return;
+      _sessionEstablished = true;
       timeline.sample(position);
       final total = state.duration;
       final next = total > Duration.zero && position > total ? total : position;
       if (state.position != next) state = state.copyWith(position: next);
       final track = state.currentTrack;
-      if (track != null &&
-          track.platform == MusicPlatformId.ximalaya &&
-          state.isPlaying) {
+      if (track != null && state.isPlaying) {
         final nowMs = DateTime.now().millisecondsSinceEpoch;
-        if (nowMs - _lastLocalProgressMs >= 5000) {
+        if (nowMs - _lastSessionSaveMs >= 5000) {
+          _saveLastSessionSnapshot(
+            track,
+            position: next,
+            duration: total > Duration.zero ? total : track.duration,
+            nowMs: nowMs,
+          );
+        }
+        if (track.platform == MusicPlatformId.ximalaya &&
+            nowMs - _lastLocalProgressMs >= 5000) {
           final shouldSyncCloud = nowMs - _lastCloudProgressMs >= 25000;
           _lastLocalProgressMs = nowMs;
           if (shouldSyncCloud) _lastCloudProgressMs = nowMs;
@@ -438,11 +532,13 @@ class PlayerController extends Notifier<PlaybackState> {
     },
     onDuration: (duration) {
       if (!_current(token) || duration == state.duration) return;
+      _sessionEstablished = true;
       timeline.setDuration(duration);
       state = state.copyWith(duration: duration, position: timeline.position);
     },
     onPlaying: (playing) {
       if (!_current(token)) return;
+      if (playing) _sessionEstablished = true;
       timeline.setPlaying(playing);
       if (state.isPlaying != playing ||
           state.playWhenReady != playing ||
@@ -458,7 +554,30 @@ class PlayerController extends Notifier<PlaybackState> {
     onCompleted: () {
       if (_current(token)) _handleTrackCompleted();
     },
-    onError: (error) => _loadFailed(token, '播放失败：$error'),
+    onError: (error) {
+      if (!_current(token)) return;
+      final track = state.currentTrack;
+      final key = track == null ? null : '${track.platform.id}:${track.id}';
+      if (_sessionEstablished &&
+          state.playWhenReady &&
+          track != null &&
+          state.currentIndex >= 0 &&
+          _autoRecoveredTrackKey != key) {
+        _autoRecoveredTrackKey = key;
+        unawaited(
+          _loadAndPlayIndex(
+            state.currentIndex,
+            startAt: timeline.position,
+            useSavedResume: false,
+            playWhenReady: true,
+            preserveTrack: true,
+            isAutoRecovery: true,
+          ),
+        );
+        return;
+      }
+      _loadFailed(token, '播放失败：$error');
+    },
   );
 
   void _loadFailed(
@@ -860,6 +979,7 @@ class PlayerController extends Notifier<PlaybackState> {
     bool playWhenReady = true,
     bool preserveTrack = false,
     int? hydrateAlbumId,
+    bool isAutoRecovery = false,
   }) async {
     final tracks = queue ?? state.queue;
     if (index < 0 || index >= tracks.length) return;
@@ -871,6 +991,10 @@ class PlayerController extends Notifier<PlaybackState> {
     _command++;
     _session?.dispose();
     _session = null;
+    _sessionEstablished = false;
+    if (!isAutoRecovery) {
+      _autoRecoveredTrackKey = null;
+    }
     final effectiveRate = track.platform == MusicPlatformId.ximalaya
         ? ref.read(appSettingsProvider).spokenPlaybackRate
         : 1.0;
@@ -919,6 +1043,12 @@ class PlayerController extends Notifier<PlaybackState> {
         isLoadingComments: true,
       );
       _recordRecentPlay(track);
+      _saveLastSessionSnapshot(
+        track,
+        position: resolvedStart,
+        duration: track.duration,
+        nowMs: _trackStartedAtMs,
+      );
       unawaited(_syncCoverHue(track));
       unawaited(
         _loadLyricsAndComments(
@@ -973,6 +1103,7 @@ class PlayerController extends Notifier<PlaybackState> {
         );
         return;
       }
+      _streamResolvedAtMs = DateTime.now().millisecondsSinceEpoch;
       state = state.copyWith(streamInfo: stream);
       if (ref.read(audioEngineEnabledProvider)) {
         final session = _session = _newSession(token);
@@ -1131,6 +1262,23 @@ class PlayerController extends Notifier<PlaybackState> {
       );
       return;
     }
+    if (requested &&
+        !state.isPlaying &&
+        !state.isLoading &&
+        state.streamInfo != null &&
+        _streamResolvedAtMs > 0 &&
+        state.currentIndex >= 0 &&
+        DateTime.now().millisecondsSinceEpoch - _streamResolvedAtMs >=
+            _kStaleStreamRefreshMs) {
+      await _loadAndPlayIndex(
+        state.currentIndex,
+        startAt: timeline.position,
+        useSavedResume: false,
+        playWhenReady: true,
+        preserveTrack: true,
+      );
+      return;
+    }
     final command = ++_command;
     final session = _session;
     if (session == null && !state.isLoading) {
@@ -1150,6 +1298,27 @@ class PlayerController extends Notifier<PlaybackState> {
         _loadFailed(_loadGeneration, '播放失败：$e');
       }
     }
+  }
+
+  /// Equips [track] (and optional [queue]) into the transport without starting
+  /// audible playback, used by Android MediaSession `onPrepareFromMediaId`.
+  Future<void> prepareTrack(Track track, {List<Track>? queue}) async {
+    final targetQueue = queue != null && queue.contains(track)
+        ? List<Track>.unmodifiable(queue)
+        : (state.queue.contains(track)
+              ? state.queue
+              : List<Track>.unmodifiable([track, ...state.queue]));
+    final idx = targetQueue.indexOf(track);
+    final shouldHydrate =
+        track.platform == MusicPlatformId.ximalaya &&
+        track.album.id > 0 &&
+        !_isSameAlbumQueue(targetQueue, track.album.id);
+    await _loadAndPlayIndex(
+      idx < 0 ? 0 : idx,
+      queue: targetQueue,
+      playWhenReady: false,
+      hydrateAlbumId: shouldHydrate ? track.album.id : null,
+    );
   }
 
   /// Release native playback and invalidate pending loads. The next play
@@ -1605,20 +1774,184 @@ class PlayerController extends Notifier<PlaybackState> {
 
   Future<void> toggleLike(Track track) async {
     final exists = state.likedTracks.contains(track);
+    final nextLiked = !exists;
     final updated = exists
         ? state.likedTracks.where((t) => t != track).toList()
         : <Track>[track, ...state.likedTracks];
     state = state.copyWith(likedTracks: List<Track>.unmodifiable(updated));
     await _saveTrackList(_kLikedKey, updated);
+    if (track.platform == MusicPlatformId.netease &&
+        ref.read(appSettingsProvider).isLoggedIn) {
+      unawaited(
+        ref
+            .read(neteaseClientProvider)
+            .setTrackLike(track.id, like: nextLiked),
+      );
+    }
+  }
+
+  /// Merges signed-in NetEase cloud red-heart tracks while keeping local likes.
+  void mergeCloudLikedTracks(List<Track> cloudTracks) {
+    if (cloudTracks.isEmpty) return;
+    final seen = <Track>{...state.likedTracks};
+    var added = false;
+    final merged = <Track>[...state.likedTracks];
+    for (final t in cloudTracks) {
+      if (t.id > 0 && seen.add(t)) {
+        merged.add(t);
+        added = true;
+      }
+    }
+    if (!added) return;
+    state = state.copyWith(likedTracks: List<Track>.unmodifiable(merged));
+    unawaited(_saveTrackList(_kLikedKey, merged));
+  }
+
+  /// Silently equips a newer cloud-synced track/episode + breakpoint into the
+  /// idle bottom playback bar on startup without starting audible playback.
+  void adoptCloudResumeCandidate(
+    Track track, {
+    required Duration position,
+    required int updatedAtMs,
+    List<Track> fallbackQueue = const [],
+  }) {
+    if (track.id <= 0) return;
+    if (state.isPlaying || state.playWhenReady || state.isLoading) return;
+
+    // If same track is already resting at 0:00 and cloud has a newer breakpoint,
+    // upgrade its resume position in place.
+    if (state.currentTrack == track) {
+      if (position > Duration.zero && state.position == Duration.zero) {
+        final dur = state.duration > Duration.zero
+            ? state.duration
+            : track.duration;
+        timeline.reset(dur, position: position);
+        state = state.copyWith(position: position, duration: dur);
+      }
+      return;
+    }
+
+    final shouldReplace =
+        !state.hasTrack ||
+        (!_hasExplicitSessionSnapshot && updatedAtMs > 0) ||
+        (_lastSessionUpdatedAtMs > 0 && updatedAtMs > _lastSessionUpdatedAtMs);
+    if (!shouldReplace) return;
+
+    final rate = track.platform == MusicPlatformId.ximalaya
+        ? ref.read(appSettingsProvider).spokenPlaybackRate
+        : 1.0;
+    final nextQueue = fallbackQueue.isNotEmpty && fallbackQueue.contains(track)
+        ? List<Track>.unmodifiable(fallbackQueue)
+        : List<Track>.unmodifiable([
+            track,
+            ...state.queue.where((t) => t != track),
+          ]);
+    final nextIdx = nextQueue.indexOf(track);
+    if (updatedAtMs > _lastSessionUpdatedAtMs) {
+      _lastSessionUpdatedAtMs = updatedAtMs;
+    }
+    timeline
+      ..reset(track.duration, position: position)
+      ..setRate(rate);
+    state = state.copyWith(
+      currentTrack: track,
+      queue: nextQueue,
+      currentIndex: nextIdx < 0 ? 0 : nextIdx,
+      playbackRate: rate,
+      position: position,
+      duration: track.duration,
+      clearStreamInfo: true,
+      clearError: true,
+    );
+    unawaited(_syncCoverHue(track));
+    unawaited(
+      _loadText(
+        track,
+        ++_metadataGeneration,
+        ref.read(appSettingsProvider).preferAmllTtml,
+      ),
+    );
   }
 
   void _recordRecentPlay(Track track) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final updated = <Track>[
       track,
       ...state.recentTracks.where((t) => t != track),
     ].take(160).toList();
-    state = state.copyWith(recentTracks: List<Track>.unmodifiable(updated));
+    final nextTs = <String, int>{
+      ...state.localPlayTimestamps,
+      '${track.platform.id}:${track.id}': nowMs,
+    };
+    if (nextTs.length > 220) {
+      final sorted = nextTs.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      nextTs
+        ..clear()
+        ..addEntries(sorted.take(180));
+    }
+    state = state.copyWith(
+      recentTracks: List<Track>.unmodifiable(updated),
+      localPlayTimestamps: Map<String, int>.unmodifiable(nextTs),
+    );
     unawaited(_saveTrackList(_kRecentKey, updated));
+    unawaited(_prefs.setString(_kRecentTsKey, jsonEncode(nextTs)));
+  }
+
+  void _saveLastSessionSnapshot(
+    Track track, {
+    required Duration position,
+    required Duration duration,
+    required int nowMs,
+  }) {
+    _lastSessionSaveMs = nowMs;
+    _lastSessionUpdatedAtMs = nowMs;
+    _hasExplicitSessionSnapshot = true;
+    final payload = jsonEncode({
+      'track': track.toJson(),
+      'cover512': track.resizedCover(512),
+      'positionMs': max(0, position.inMilliseconds),
+      'durationMs': max(0, duration.inMilliseconds),
+      'updatedAtMs': nowMs,
+    });
+    unawaited(_prefs.setString(_kLastSessionKey, payload));
+  }
+
+  static ({Track track, int positionMs, int durationMs, int updatedAtMs})?
+  _decodeSessionSnapshot(String? rawJson) {
+    if (rawJson == null || rawJson.isEmpty) return null;
+    try {
+      final map = jsonDecode(rawJson);
+      if (map is! Map<String, dynamic>) return null;
+      final trackRaw = map['track'];
+      if (trackRaw is! Map<String, dynamic>) return null;
+      final track = Track.fromNeteaseJson(trackRaw);
+      if (track.id <= 0) return null;
+      return (
+        track: track,
+        positionMs: (map['positionMs'] as num?)?.toInt() ?? 0,
+        durationMs: (map['durationMs'] as num?)?.toInt() ?? track.durationMs,
+        updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  static Map<String, int> _decodeTimestampMap(String? rawJson) {
+    if (rawJson == null || rawJson.isEmpty) return const {};
+    try {
+      final map = jsonDecode(rawJson);
+      if (map is! Map<String, dynamic>) return const {};
+      final out = <String, int>{};
+      for (final entry in map.entries) {
+        final v = (entry.value as num?)?.toInt() ?? 0;
+        if (v > 0) out[entry.key] = v;
+      }
+      return Map.unmodifiable(out);
+    } on Object {
+      return const {};
+    }
   }
 
   Future<void> _syncCoverHue(Track track) async {

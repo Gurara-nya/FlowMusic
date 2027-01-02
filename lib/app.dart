@@ -12,7 +12,6 @@ import 'app/theme.dart';
 import 'app/ui_strings.dart';
 import 'core/player/player_controller.dart';
 import 'core/settings/app_settings.dart';
-import 'core/spoken/source.dart';
 import 'design_system/cover_source.dart';
 import 'ui/ui.dart';
 
@@ -225,9 +224,7 @@ class _FlowKeyboardAndMouseAmbientState
     if (_rootCovered) {
       unawaited(rootNavigatorKey.currentState?.maybePop());
     } else {
-      unawaited(
-        FlowShell.back(ref.read(flowTabProvider), ref.read(flowSourceProvider)),
-      );
+      unawaited(FlowShell.back(ref.read(flowTabProvider)));
     }
   }
 
@@ -274,8 +271,8 @@ class _FlowKeyboardAndMouseAmbientState
         return true;
       }
       final tab = ref.read(flowTabProvider);
-      if (FlowShell.isStacked(tab, ref.read(flowSourceProvider))) {
-        unawaited(FlowShell.back(tab, ref.read(flowSourceProvider)));
+      if (FlowShell.isStacked(tab)) {
+        unawaited(FlowShell.back(tab));
         return true;
       }
     }

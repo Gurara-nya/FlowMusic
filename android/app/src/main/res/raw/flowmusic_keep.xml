@@ -1,2 +1,2 @@
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/ic_stat_flow,@drawable/audio_service_*" />
+    tools:keep="@drawable/ic_stat_flow,@drawable/ic_notif_*,@drawable/widget_*,@drawable/audio_service_*,@raw/flow_isrg_root_x1" />

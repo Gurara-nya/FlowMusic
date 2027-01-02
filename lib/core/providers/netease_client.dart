@@ -393,6 +393,227 @@ class NeteaseClient implements MusicProvider {
         .toList();
   }
 
+  /// Fetches the signed-in user's NetEase cloud recent played songs
+  /// (`/weapi/play-record/song/list`, with `/weapi/v1/play/record` & custom API fallbacks).
+  Future<List<NeteaseCloudHistoryEntry>> fetchCloudRecentSongs({
+    int limit = 100,
+    int? uid,
+  }) async {
+    if (!hasLoginCookie && !hasCustomApi) return const [];
+    List<NeteaseCloudHistoryEntry> parseRecentList(Map<String, dynamic> json) {
+      final data = json['data'];
+      final rawList = data is Map<String, dynamic> ? data['list'] : null;
+      if (rawList is! List) return const [];
+      final entries = <NeteaseCloudHistoryEntry>[];
+      final seen = <int>{};
+      for (final item in rawList.whereType<Map<String, dynamic>>()) {
+        final songData = item['data'];
+        if (songData is! Map<String, dynamic>) continue;
+        final track = Track.fromNeteaseJson(songData);
+        if (track.id <= 0 || !seen.add(track.id)) continue;
+        final playTime = (item['playTime'] as num?)?.toInt() ?? 0;
+        entries.add(
+          NeteaseCloudHistoryEntry(track: track, playedAtMs: playTime),
+        );
+      }
+      return entries;
+    }
+
+    if (hasLoginCookie) {
+      try {
+        final json = await _postWeapi('/weapi/play-record/song/list', {
+          'limit': limit,
+        });
+        final parsed = parseRecentList(json);
+        if (parsed.isNotEmpty) return parsed;
+      } catch (_) {}
+
+      if (uid != null && uid > 0) {
+        try {
+          final json = await _postWeapi('/weapi/v1/play/record', {
+            'uid': uid,
+            'type': 1,
+          });
+          final rows = (json['weekData'] ?? json['allData']) as List?;
+          if (rows != null) {
+            final entries = <NeteaseCloudHistoryEntry>[];
+            final seen = <int>{};
+            for (final row in rows.whereType<Map<String, dynamic>>()) {
+              final song = row['song'];
+              if (song is! Map<String, dynamic>) continue;
+              final track = Track.fromNeteaseJson(song);
+              if (track.id <= 0 || !seen.add(track.id)) continue;
+              entries.add(NeteaseCloudHistoryEntry(track: track, playedAtMs: 0));
+              if (entries.length >= limit) break;
+            }
+            if (entries.isNotEmpty) return entries;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (hasCustomApi) {
+      try {
+        final json = await _getCustomApi('/record/recent/song', {
+          'limit': '$limit',
+        });
+        return parseRecentList(json);
+      } catch (_) {}
+    }
+    return const [];
+  }
+
+  /// Fetches the signed-in user's recently played NetEase playlists and albums,
+  /// ordered by most recent `playTime`.
+  Future<List<PlaylistSummary>> fetchCloudRecentCollections({
+    int limit = 18,
+  }) async {
+    if (!hasLoginCookie && !hasCustomApi) return const [];
+    final scored = <(int, PlaylistSummary)>[];
+
+    Future<void> loadPlaylists() async {
+      Map<String, dynamic>? json;
+      if (hasLoginCookie) {
+        try {
+          json = await _postWeapi('/weapi/play-record/playlist/list', {
+            'limit': limit,
+          });
+        } catch (_) {}
+      }
+      if ((json == null || json['data'] == null) && hasCustomApi) {
+        try {
+          json = await _getCustomApi('/record/recent/playlist', {
+            'limit': '$limit',
+          });
+        } catch (_) {}
+      }
+      final data = json?['data'];
+      final list = data is Map<String, dynamic> ? data['list'] : null;
+      if (list is! List) return;
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        final raw = item['data'];
+        if (raw is! Map<String, dynamic>) continue;
+        final summary = PlaylistSummary.fromNeteaseJson(raw);
+        if (summary.id <= 0) continue;
+        final ts = (item['playTime'] as num?)?.toInt() ?? 0;
+        scored.add((ts, summary));
+      }
+    }
+
+    Future<void> loadAlbums() async {
+      Map<String, dynamic>? json;
+      if (hasLoginCookie) {
+        try {
+          json = await _postWeapi('/weapi/play-record/album/list', {
+            'limit': max(8, limit ~/ 2),
+          });
+        } catch (_) {}
+      }
+      if ((json == null || json['data'] == null) && hasCustomApi) {
+        try {
+          json = await _getCustomApi('/record/recent/album', {
+            'limit': '${max(8, limit ~/ 2)}',
+          });
+        } catch (_) {}
+      }
+      final data = json?['data'];
+      final list = data is Map<String, dynamic> ? data['list'] : null;
+      if (list is! List) return;
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        final raw = item['data'];
+        if (raw is! Map<String, dynamic>) continue;
+        final album = AlbumRef.fromJson(raw);
+        if (album.id <= 0) continue;
+        final ts = (item['playTime'] as num?)?.toInt() ?? 0;
+        scored.add((
+          ts,
+          PlaylistSummary(
+            id: album.id,
+            name: album.name,
+            coverUrl: album.coverUrl,
+            creatorName: album.artistName,
+            trackCount: album.size ?? 0,
+            isAlbum: true,
+          ),
+        ));
+      }
+    }
+
+    await Future.wait([loadPlaylists(), loadAlbums()]);
+    if (scored.isEmpty) return const [];
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    final seen = <String>{};
+    final out = <PlaylistSummary>[];
+    for (final (_, item) in scored) {
+      if (seen.add('${item.isAlbum}:${item.id}')) {
+        out.add(item);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  /// Fetches the user's cloud red-heart song IDs (`/weapi/song/like/get`).
+  Future<List<int>> fetchLikedSongIds(int uid) async {
+    if (uid <= 0 || (!hasLoginCookie && !hasCustomApi)) return const [];
+    Map<String, dynamic>? json;
+    if (hasLoginCookie) {
+      try {
+        json = await _postWeapi('/weapi/song/like/get', {'uid': uid});
+      } catch (_) {}
+    }
+    if ((json == null || json['ids'] == null) && hasCustomApi) {
+      try {
+        json = await _getCustomApi('/likelist', {'uid': '$uid'});
+      } catch (_) {}
+    }
+    final ids = json?['ids'];
+    if (ids is! List) return const [];
+    return ids
+        .map((e) => (e as num?)?.toInt() ?? 0)
+        .where((id) => id > 0)
+        .toList(growable: false);
+  }
+
+  /// Hydrates the user's cloud red-heart songs into playable [Track] items.
+  Future<List<Track>> fetchLikedTracks(int uid, {int limit = 120}) async {
+    final ids = await fetchLikedSongIds(uid);
+    if (ids.isEmpty) return const [];
+    final capped = ids.take(limit).toList(growable: false);
+    final details = await fetchSongDetails(capped);
+    if (details.isEmpty) return const [];
+    final byId = {for (final t in details) t.id: t};
+    return [
+      for (final id in capped) ?byId[id],
+    ];
+  }
+
+  /// Two-way NetEase cloud red-heart sync (`/weapi/radio/like`).
+  Future<bool> setTrackLike(int trackId, {required bool like}) async {
+    if (trackId <= 0 || (!hasLoginCookie && !hasCustomApi)) return false;
+    if (hasLoginCookie) {
+      try {
+        final json = await _postWeapi('/weapi/radio/like', {
+          'alg': 'itembased',
+          'trackId': '$trackId',
+          'like': like,
+          'time': '3',
+        });
+        if ((json['code'] as num?)?.toInt() == 200) return true;
+      } catch (_) {}
+    }
+    if (hasCustomApi) {
+      try {
+        final json = await _getCustomApi('/like', {
+          'id': '$trackId',
+          'like': '$like',
+        });
+        if ((json['code'] as num?)?.toInt() == 200) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   // ---------------------------------------------------------------------------
   // Discovery, Charts, Search & Collection Details
   // ---------------------------------------------------------------------------

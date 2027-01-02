@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../core/player/player_controller.dart';
 import '../features/player/now_playing_page.dart';
 import '../features/player/player_layout.dart';
 import '../ui/flow_geometry.dart';
@@ -59,6 +60,7 @@ class PersistentMiniPlayerHost extends StatelessWidget {
           child: ExpandingSurface(
             enabled: visible,
             onChanged: onExpansion,
+            expandSignal: playerSurfaceExpandSignal,
             builder: (context, anchor, amount, toggle) {
               final opacity = share.clamp(0.0, 1.0);
               return TickerMode(

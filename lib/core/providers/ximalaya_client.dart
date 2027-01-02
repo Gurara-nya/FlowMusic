@@ -102,6 +102,38 @@ class XimalayaCloudHistoryEntry {
     isFree: !isPaid,
     breakSecond: breakSecond > 0 ? breakSecond : null,
   );
+
+  Map<String, dynamic> toJson() => {
+    'trackId': trackId,
+    'albumId': albumId,
+    'trackTitle': trackTitle,
+    'albumTitle': albumTitle,
+    'anchorName': anchorName,
+    'durationSec': durationSec,
+    'breakSecond': breakSecond,
+    'updatedAtMs': updatedAtMs,
+    if (coverUrl != null) 'coverUrl': coverUrl,
+    'periodGroup': periodGroup,
+    if (orderNo != null) 'orderNo': orderNo,
+    if (isPaid) 'isPaid': true,
+  };
+
+  factory XimalayaCloudHistoryEntry.fromJson(Map<String, dynamic> json) {
+    return XimalayaCloudHistoryEntry(
+      trackId: (json['trackId'] as num?)?.toInt() ?? 0,
+      albumId: (json['albumId'] as num?)?.toInt() ?? 0,
+      trackTitle: (json['trackTitle'] ?? '').toString(),
+      albumTitle: (json['albumTitle'] ?? '').toString(),
+      anchorName: (json['anchorName'] ?? '喜马拉雅').toString(),
+      durationSec: (json['durationSec'] as num?)?.toInt() ?? 0,
+      breakSecond: (json['breakSecond'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+      coverUrl: normalizeXimalayaImage(json['coverUrl']),
+      periodGroup: (json['periodGroup'] ?? 'earlier').toString(),
+      orderNo: (json['orderNo'] as num?)?.toInt(),
+      isPaid: json['isPaid'] == true,
+    );
+  }
 }
 
 /// Pure-Dart Ximalaya client implementing [MusicProvider].

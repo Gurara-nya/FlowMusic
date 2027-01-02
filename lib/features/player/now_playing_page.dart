@@ -21,6 +21,7 @@ import '../detail/anchor_detail_page.dart';
 import '../detail/collection_detail_page.dart';
 import '../explore/explore_page.dart';
 import '../library/login_sheet.dart';
+import '../../core/player/playback_timeline.dart';
 import 'karaoke_lyrics_view.dart';
 import 'player_layout.dart';
 
@@ -71,6 +72,17 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
   void initState() {
     super.initState();
     FluidArtworkBackground.prewarm();
+    final savedMode =
+        ref
+            .read(sharedPreferencesProvider)
+            .getInt('flow_preferred_player_mode') ??
+        0;
+    if (savedMode == 1) {
+      _showPanel = true;
+      _visited = true;
+      _panel = 0;
+      _panelShare.jumpTo(1.0);
+    }
   }
 
   void _select(int mode) {
@@ -81,6 +93,13 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
         _panel = mode - 1;
       }
     });
+    if (mode == 0 || mode == 1) {
+      unawaited(
+        ref
+            .read(sharedPreferencesProvider)
+            .setInt('flow_preferred_player_mode', mode),
+      );
+    }
     final next = _showPanel ? 1.0 : 0.0;
     if (MediaQuery.disableAnimationsOf(context)) {
       _panelShare.jumpTo(next);
@@ -439,12 +458,39 @@ class _PlaybackSurfaceState extends ConsumerState<PlaybackSurface>
                         ),
                         key: const ValueKey('player-sleeve'),
                       ),
+                      if (!playback.isSpokenTrack &&
+                          !playback.lyrics.isEmpty &&
+                          !playback.lyrics.isPlainIntro &&
+                          flight.cover.height >= 180)
+                        _place(
+                          Rect.fromLTRB(
+                            flight.cover.left + 10,
+                            flight.cover.bottom - 64,
+                            flight.cover.right - 10,
+                            flight.cover.bottom - 8,
+                          ),
+                          _CoverInlineLyricsPreview(
+                            timeline: controller.timeline,
+                            lyrics: playback.lyrics,
+                            onTap: () => _select(1),
+                          ),
+                          key: const ValueKey('player-inline-lyrics'),
+                          content: true,
+                          opacity:
+                              (1 - split) *
+                              (1 - ((panel / .34).clamp(0.0, 1.0))) *
+                              main,
+                        ),
                       _place(
                         flight.title,
                         _RecordHandle(
                           motion: _swipe,
                           child: _PlayerCaption(
                             track: track,
+                            timeline: controller.timeline,
+                            lyrics: playback.lyrics,
+                            isPlaying: playback.isPlaying,
+                            expansion: amount,
                             foreground: foreground,
                             compact: compact,
                             like: like,

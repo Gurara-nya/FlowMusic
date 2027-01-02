@@ -110,11 +110,35 @@ final ximalayaCategoryMetadataProvider =
 
 enum _SearchKind { songs, playlists, albums, anchors }
 
+enum _DualSearchTab { all, netease, ximalaya }
+
 class ExplorePage extends StatelessWidget {
   const ExplorePage({super.key});
 
   @override
   Widget build(BuildContext context) => const MusicPage.explore();
+}
+
+/// Reusable category & book-finder discovery body that can be mounted either
+/// inside standalone [ExplorePage] or inside a dedicated platform hub tab.
+class DiscoveryBrowseBody extends StatelessWidget {
+  const DiscoveryBrowseBody({
+    super.key,
+    required this.topPad,
+    required this.bottomPad,
+    this.onTriggerSearch,
+  });
+
+  final double topPad;
+  final double bottomPad;
+  final ValueChanged<String>? onTriggerSearch;
+
+  @override
+  Widget build(BuildContext context) => _EmbeddedDiscoveryBrowse(
+    topPad: topPad,
+    bottomPad: bottomPad,
+    onTriggerSearch: onTriggerSearch,
+  );
 }
 
 /// The same field and results stay inside the current tab. Its scroll tree
@@ -127,24 +151,40 @@ class MusicPage extends ConsumerStatefulWidget {
     required Future<void> Function() this.onRefresh,
     this.isLoading = false,
     this.startInSearch = false,
-    this.hasSources = true,
+    this.hasSources = false,
+    this.dualSearch = false,
+    this.searchController,
   });
 
   const MusicPage.explore({super.key, this.startInSearch = false})
-    : hasSources = !startInSearch,
+    : hasSources = false,
+      dualSearch = false,
+      searchController = null,
       title = '探索',
       body = null,
       onRefresh = null,
       isLoading = false;
 
   final bool hasSources;
+  final bool dualSearch;
   final bool startInSearch;
   final String title;
   final Widget? body;
   final Future<void> Function()? onRefresh;
   final bool isLoading;
+  final MusicPageSearchController? searchController;
   @override
   ConsumerState<MusicPage> createState() => _MusicPageState();
+}
+
+/// Allows child sub-tabs (such as hot-keyword pills inside a platform hub)
+/// to trigger the parent [MusicPage]'s in-bar search smoothly.
+class MusicPageSearchController {
+  _MusicPageState? _state;
+
+  void search(String query) {
+    _state?._triggerExternalSearch(query);
+  }
 }
 
 class _MusicPageState extends ConsumerState<MusicPage> {
@@ -192,6 +232,8 @@ class _MusicPageState extends ConsumerState<MusicPage> {
   int _searchPage = 1;
   String? _searchError;
   SearchResultBundle _searchResult = const SearchResultBundle();
+  SearchResultBundle _dualXmSearchResult = const SearchResultBundle();
+  _DualSearchTab _dualSearchTab = _DualSearchTab.all;
   SearchSuggestBundle _suggestions = const SearchSuggestBundle();
   XimalayaSearchFilter _searchFilter = const XimalayaSearchFilter();
   _SearchKind _searchKind = _SearchKind.songs;
@@ -216,6 +258,7 @@ class _MusicPageState extends ConsumerState<MusicPage> {
   @override
   void initState() {
     super.initState();
+    widget.searchController?._state = this;
     _browseScroll.addListener(_onBrowseScroll);
     if (_isExploreRoot &&
         ref.read(browsePlatformProvider) == MusicPlatformId.ximalaya) {
@@ -224,12 +267,32 @@ class _MusicPageState extends ConsumerState<MusicPage> {
   }
 
   @override
+  void didUpdateWidget(covariant MusicPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.searchController != widget.searchController) {
+      if (oldWidget.searchController?._state == this) {
+        oldWidget.searchController?._state = null;
+      }
+      widget.searchController?._state = this;
+    }
+  }
+
+  @override
   void dispose() {
+    if (widget.searchController?._state == this) {
+      widget.searchController?._state = null;
+    }
     _browseScroll.removeListener(_onBrowseScroll);
     _browseScroll.dispose();
     _debounce?.cancel();
     _suggestDebounce?.cancel();
     super.dispose();
+  }
+
+  void _triggerExternalSearch(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    _onSearchQueryChanged(trimmed, immediately: true);
   }
 
   void _onBrowseScroll() {
@@ -437,20 +500,32 @@ class _MusicPageState extends ConsumerState<MusicPage> {
         _searchKind = platform == MusicPlatformId.ximalaya
             ? _SearchKind.playlists
             : _SearchKind.songs;
+        _dualSearchTab = _DualSearchTab.all;
         _displayedQuery = null;
         _searchResult = const SearchResultBundle();
+        _dualXmSearchResult = const SearchResultBundle();
         _suggestions = const SearchSuggestBundle();
         _searchFilter = const XimalayaSearchFilter();
       }
     });
     if (q.isEmpty) return;
-    if (platform == MusicPlatformId.ximalaya) {
+    if (platform == MusicPlatformId.ximalaya || widget.dualSearch) {
       if (immediately) {
-        unawaited(_resolveSuggestions(q, sToken, platform));
+        unawaited(
+          _resolveSuggestions(
+            q,
+            sToken,
+            widget.dualSearch ? MusicPlatformId.ximalaya : platform,
+          ),
+        );
       } else {
         _suggestDebounce = Timer(
           const Duration(milliseconds: 120),
-          () => _resolveSuggestions(q, sToken, platform),
+          () => _resolveSuggestions(
+            q,
+            sToken,
+            widget.dualSearch ? MusicPlatformId.ximalaya : platform,
+          ),
         );
       }
     }
@@ -505,6 +580,41 @@ class _MusicPageState extends ConsumerState<MusicPage> {
       setState(() => _searchLoadingMore = true);
     }
     try {
+      if (widget.dualSearch && !append) {
+        final neProvider = ref.read(
+          musicProviderByIdProvider(MusicPlatformId.netease),
+        );
+        final xmProvider = ref.read(
+          musicProviderByIdProvider(MusicPlatformId.ximalaya),
+        );
+        final both = await Future.wait<SearchResultBundle>([
+          neProvider
+              .search(q, limit: 24, offset: 0)
+              .catchError((_) => const SearchResultBundle()),
+          (xmProvider is XimalayaClient
+                  ? xmProvider.searchAdvanced(
+                      q,
+                      limit: 24,
+                      offset: 0,
+                      filter: _searchFilter,
+                    )
+                  : xmProvider.search(q, limit: 24, offset: 0))
+              .catchError((_) => const SearchResultBundle()),
+        ]);
+        if (!mounted || token != _queryToken) return;
+        setState(() {
+          _displayedQuery = q;
+          _displayedSearchFilter = _searchFilter;
+          _searchResult = both[0];
+          _dualXmSearchResult = both[1];
+          _searchPage = 1;
+          _searchHasMore = false;
+          _isSearching = false;
+          _searchLoadingMore = false;
+        });
+        return;
+      }
+
       final provider = ref.read(musicProviderByIdProvider(platform));
       final SearchResultBundle result;
       if (provider is XimalayaClient) {
@@ -687,13 +797,20 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                           hPad: hPad,
                           hotKeywords: hot!,
                         ))
-                  : _buildSearchResults(
-                      innerContext,
-                      platform: platform,
-                      topPad: top,
-                      bottomPad: bottom,
-                      hPad: hPad,
-                    ),
+                  : (widget.dualSearch
+                        ? _buildDualSearchResults(
+                            innerContext,
+                            topPad: top,
+                            bottomPad: bottom,
+                            hPad: hPad,
+                          )
+                        : _buildSearchResults(
+                            innerContext,
+                            platform: platform,
+                            topPad: top,
+                            bottomPad: bottom,
+                            hPad: hPad,
+                          )),
             ),
           );
         },
@@ -1394,13 +1511,17 @@ class _MusicPageState extends ConsumerState<MusicPage> {
           padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 8),
           child: Row(
             children: [
-              Expanded(
-                child: ChoiceBar<_SearchKind>(
-                  segments: segments,
-                  value: effectiveKind,
-                  onChanged: (k) => setState(() => _searchKind = k),
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: ChoiceBar<_SearchKind>(
+                    segments: segments,
+                    value: effectiveKind,
+                    onChanged: (k) => setState(() => _searchKind = k),
+                  ),
                 ),
               ),
+              const Spacer(),
               const SizedBox(width: 10),
               TonalButton(
                 size: TonalButtonSize.compact,
@@ -1712,6 +1833,903 @@ class _MusicPageState extends ConsumerState<MusicPage> {
                   ),
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildDualSearchResults(
+    BuildContext context, {
+    required double topPad,
+    required double bottomPad,
+    required double hPad,
+  }) {
+    final ne = _searchResult;
+    final xm = _dualXmSearchResult;
+    final playback = ref.watch(libraryPresentationProvider);
+    final controller = ref.read(playerControllerProvider.notifier);
+    final cs = context.colorScheme;
+    final cramped =
+        MediaQuery.sizeOf(context).width < 395 ||
+        MediaQuery.textScalerOf(context).scale(16) > 18;
+    final neCount = ne.tracks.length + ne.playlists.length;
+    final xmCount = xm.playlists.length + xm.tracks.length;
+
+    final segments = <(_DualSearchTab, String)>[
+      (_DualSearchTab.all, '综合'),
+      (
+        _DualSearchTab.netease,
+        cramped ? '网易云' : '网易云 ($neCount)',
+      ),
+      (
+        _DualSearchTab.ximalaya,
+        cramped ? '喜马拉雅' : '喜马拉雅 ($xmCount)',
+      ),
+    ];
+
+    Widget buildTrackRow(Track t, List<Track> queue, int index) {
+      final isCurrent = playback.currentTrack == t;
+      final isSpoken = t.platform == MusicPlatformId.ximalaya;
+      return TrackMenu(
+        track: t,
+        child: PressSurface(
+          fill: isCurrent ? cs.primary.withValues(alpha: 0.10) : Colors.transparent,
+          shape: AppShape.all(FlowRadius.row),
+          onPressed: () => isSpoken
+              ? controller.resumeSpokenEpisode(t)
+              : controller.selectTrack(queue, index),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: FlowGeometry.rowInset,
+              vertical: 7,
+            ),
+            child: Row(
+              children: [
+                TrackArtwork(
+                  track: t,
+                  current: isCurrent,
+                  side: FlowGeometry.thumb,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        t.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.subheadline
+                            .of(context, emphasized: true)
+                            .copyWith(color: isCurrent ? cs.primary : null),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        [
+                          isSpoken ? '喜马拉雅' : '网易云',
+                          t.artistNames,
+                          if (t.album.name.isNotEmpty) t.album.name,
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption1
+                            .of(context)
+                            .copyWith(color: cs.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  t.formattedDuration,
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(
+                        color: cs.onSurfaceVariant,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget buildAllPane() => CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        if (ne.tracks.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 6),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '网易云单曲',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.symmetric(horizontal: hPad),
+            sliver: SliverList.builder(
+              itemCount: ne.tracks.take(6).length,
+              itemBuilder: (_, i) => buildTrackRow(ne.tracks[i], ne.tracks, i),
+            ),
+          ),
+        ],
+        if (xm.playlists.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 8),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '喜马拉雅有声专辑',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: PlaylistShelf(
+              items: xm.playlists.take(10).toList(growable: false),
+              inset: hPad,
+            ),
+          ),
+        ],
+        if (xm.tracks.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 6),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '喜马拉雅单集声音',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.symmetric(horizontal: hPad),
+            sliver: SliverList.builder(
+              itemCount: xm.tracks.take(5).length,
+              itemBuilder: (_, i) => buildTrackRow(xm.tracks[i], xm.tracks, i),
+            ),
+          ),
+        ],
+        if (ne.playlists.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 8),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '网易云歌单',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: PlaylistShelf(
+              items: ne.playlists.take(10).toList(growable: false),
+              inset: hPad,
+            ),
+          ),
+        ],
+        if (ne.tracks.isEmpty &&
+            ne.playlists.isEmpty &&
+            xm.playlists.isEmpty &&
+            xm.tracks.isEmpty)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text('未找到相关音乐或有声书')),
+          ),
+        SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
+      ],
+    );
+
+    Widget buildNeteaseOnlyPane() => CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        if (ne.tracks.isNotEmpty)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 12),
+            sliver: SuperSliverList(
+              extentEstimation: (index, _) => 58.0,
+              delegate: SliverChildBuilderDelegate(
+                (_, i) => buildTrackRow(ne.tracks[i], ne.tracks, i),
+                childCount: ne.tracks.length,
+              ),
+            ),
+          ),
+        if (ne.playlists.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 10),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '相关歌单 (${ne.playlists.length})',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, bottomPad),
+            sliver: SliverToBoxAdapter(
+              child: PlaylistGrid(items: ne.playlists),
+            ),
+          ),
+        ] else
+          SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
+      ],
+    );
+
+    Widget buildXimalayaOnlyPane() => CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        if (xm.playlists.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 10),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '有声专辑 (${xm.playlists.length})',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
+            sliver: SliverToBoxAdapter(
+              child: PlaylistGrid(items: xm.playlists),
+            ),
+          ),
+        ],
+        if (xm.tracks.isNotEmpty) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 6),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                '单集声音 (${xm.tracks.length})',
+                style: AppTextStyle.title3.of(context, emphasized: true),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, bottomPad),
+            sliver: SuperSliverList(
+              extentEstimation: (index, _) => 58.0,
+              delegate: SliverChildBuilderDelegate(
+                (_, i) => buildTrackRow(xm.tracks[i], xm.tracks, i),
+                childCount: xm.tracks.length,
+              ),
+            ),
+          ),
+        ] else
+          SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
+      ],
+    );
+
+    return Column(
+      key: const ValueKey('explore_search'),
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(hPad, topPad + 10, hPad, 8),
+          child: Row(
+            children: [
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: ChoiceBar<_DualSearchTab>(
+                    segments: segments,
+                    value: _dualSearchTab,
+                    onChanged: (next) => setState(() => _dualSearchTab = next),
+                  ),
+                ),
+              ),
+              const Spacer(),
+              const SizedBox(width: 10),
+              TonalButton(
+                size: TonalButtonSize.compact,
+                label: '返回',
+                onPressed: () {
+                  context
+                      .findAncestorStateOfType<ScaffoldState>()
+                      ?.handleExitSearching();
+                  if (_activeQuery.isNotEmpty) _onSearchQueryChanged('');
+                },
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: SpringSwap(
+            resizes: false,
+            fadeThrough: true,
+            child: _searchError != null
+                ? Center(
+                    key: const ValueKey('search-error'),
+                    child: Text('搜索出错：$_searchError'),
+                  )
+                : _displayedQuery == null
+                ? const Center(
+                    key: ValueKey('search-loading'),
+                    child: ActivityIndicator.page(),
+                  )
+                : PageStage(
+                    key: ValueKey(('dual', _displayedQuery)),
+                    index: _dualSearchTab.index,
+                    itemCount: 3,
+                    axis: Axis.horizontal,
+                    retainDuringTransition: (_, entering) => !entering,
+                    pageBuilder: (context, idx, _) => switch (idx) {
+                      0 => buildAllPane(),
+                      1 => buildNeteaseOnlyPane(),
+                      _ => buildXimalayaOnlyPane(),
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _EmbeddedDiscoveryBrowse extends ConsumerStatefulWidget {
+  const _EmbeddedDiscoveryBrowse({
+    required this.topPad,
+    required this.bottomPad,
+    this.onTriggerSearch,
+  });
+
+  final double topPad;
+  final double bottomPad;
+  final ValueChanged<String>? onTriggerSearch;
+
+  @override
+  ConsumerState<_EmbeddedDiscoveryBrowse> createState() =>
+      _EmbeddedDiscoveryBrowseState();
+}
+
+class _EmbeddedDiscoveryBrowseState
+    extends ConsumerState<_EmbeddedDiscoveryBrowse> {
+  static const List<String> _neteaseCategories = [
+    '全部',
+    '华语',
+    '流行',
+    '摇滚',
+    '民谣',
+    '电子',
+    'ACG',
+    '轻音乐',
+    '影视原声',
+  ];
+  static const int _xmPageSize = 24;
+
+  final _browseScroll = ScrollController();
+  String _selectedCategory = '全部';
+  String _selectedSubcategory = '';
+  final Map<int, int> _selectedMeta = {};
+  int _selectedSort = 1;
+
+  List<PlaylistSummary> _xmAlbums = const [];
+  Object _xmDisplayedKey = 'init';
+  int _xmTotalCount = 0;
+  int _xmPage = 1;
+  bool _xmHasMore = false;
+  bool _xmLoadingFirst = false;
+  bool _xmLoadingMore = false;
+  String? _xmBrowseError;
+  int _xmBrowseToken = 0;
+  int _lastIntentNonce = 0;
+
+  List<String> _categoriesFor(MusicPlatformId platform) =>
+      platform == MusicPlatformId.ximalaya
+      ? XimalayaClient.exploreCategories
+      : _neteaseCategories;
+
+  String get _metaSignature {
+    if (_selectedMeta.isEmpty) return '';
+    final keys = _selectedMeta.keys.toList()..sort();
+    return [for (final k in keys) '${k}_${_selectedMeta[k]}'].join('-');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _browseScroll.addListener(_onBrowseScroll);
+    if (ref.read(browsePlatformProvider) == MusicPlatformId.ximalaya) {
+      unawaited(_loadXimalayaBrowsePage(reset: true));
+    }
+    final pending = ref.read(exploreNavigationIntentProvider);
+    if (pending != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumeNavigationIntent(pending);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _browseScroll.removeListener(_onBrowseScroll);
+    _browseScroll.dispose();
+    super.dispose();
+  }
+
+  void _onBrowseScroll() {
+    if (ref.read(browsePlatformProvider) != MusicPlatformId.ximalaya) return;
+    if (_xmLoadingFirst || _xmLoadingMore || !_xmHasMore) return;
+    if (!_browseScroll.hasClients) return;
+    final pos = _browseScroll.position;
+    if (pos.hasContentDimensions &&
+        pos.maxScrollExtent > 0 &&
+        pos.pixels >= pos.maxScrollExtent - 340) {
+      unawaited(_loadXimalayaBrowsePage(reset: false));
+    }
+  }
+
+  Future<void> _loadXimalayaBrowsePage({required bool reset}) async {
+    final provider = ref.read(
+      musicProviderByIdProvider(MusicPlatformId.ximalaya),
+    );
+    final token = reset ? ++_xmBrowseToken : _xmBrowseToken;
+    final targetPage = reset ? 1 : (_xmPage + 1);
+
+    if (reset) {
+      setState(() {
+        _xmLoadingFirst = true;
+        _xmLoadingMore = false;
+        _xmBrowseError = null;
+        _xmPage = 1;
+      });
+    } else {
+      if (_xmLoadingMore || !_xmHasMore) return;
+      setState(() => _xmLoadingMore = true);
+    }
+
+    try {
+      final XimalayaCategoryPage pageData;
+      if (provider is XimalayaClient) {
+        pageData = await provider.fetchFilteredCategoryPage(
+          category: _selectedCategory,
+          subcategoryCode: _selectedSubcategory,
+          metaSelections: Map<int, int>.unmodifiable(_selectedMeta),
+          sort: _selectedSort,
+          page: targetPage,
+          pageSize: _xmPageSize,
+        );
+      } else {
+        final list = await provider.fetchSortedCategoryPlaylists(
+          category: _selectedCategory,
+          limit: _xmPageSize,
+          offset: (targetPage - 1) * _xmPageSize,
+          sort: _selectedSort,
+        );
+        pageData = XimalayaCategoryPage(
+          albums: list,
+          total: list.length,
+          page: targetPage,
+          pageSize: _xmPageSize,
+        );
+      }
+      if (!mounted || token != _xmBrowseToken) return;
+      if (reset) {
+        setState(() {
+          _xmAlbums = pageData.albums;
+          _xmDisplayedKey = (
+            _selectedCategory,
+            _selectedSubcategory,
+            _selectedSort,
+            _metaSignature,
+            token,
+          );
+          _xmTotalCount = pageData.total;
+          _xmPage = pageData.page;
+          _xmHasMore = pageData.hasMore;
+          _xmLoadingFirst = false;
+          _xmLoadingMore = false;
+        });
+      } else {
+        final seen = {for (final a in _xmAlbums) a.id};
+        final merged = <PlaylistSummary>[
+          ..._xmAlbums,
+          for (final a in pageData.albums)
+            if (seen.add(a.id)) a,
+        ];
+        setState(() {
+          _xmAlbums = merged;
+          _xmTotalCount = pageData.total > 0 ? pageData.total : merged.length;
+          _xmPage = pageData.page;
+          _xmHasMore = pageData.hasMore && pageData.albums.isNotEmpty;
+          _xmLoadingMore = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted || token != _xmBrowseToken) return;
+      setState(() {
+        if (reset) {
+          _xmBrowseError = e.toString();
+          _xmLoadingFirst = false;
+        }
+        _xmLoadingMore = false;
+      });
+    }
+  }
+
+  void _selectCategory(String category) {
+    if (_selectedCategory == category &&
+        _selectedSubcategory.isEmpty &&
+        _selectedMeta.isEmpty) {
+      return;
+    }
+    setState(() {
+      _selectedCategory = category;
+      _selectedSubcategory = '';
+      _selectedMeta.clear();
+    });
+    if (ref.read(browsePlatformProvider) == MusicPlatformId.ximalaya) {
+      unawaited(_loadXimalayaBrowsePage(reset: true));
+    }
+  }
+
+  void _selectSubcategory(String subCode) {
+    if (_selectedSubcategory == subCode) return;
+    setState(() {
+      _selectedSubcategory = subCode;
+      _selectedMeta.removeWhere((gid, _) => gid != 131 && gid != 132);
+    });
+    unawaited(_loadXimalayaBrowsePage(reset: true));
+  }
+
+  void _toggleMetaOption(int groupId, int optionId) {
+    setState(() {
+      if (_selectedMeta[groupId] == optionId) {
+        _selectedMeta.remove(groupId);
+      } else {
+        _selectedMeta[groupId] = optionId;
+      }
+    });
+    unawaited(_loadXimalayaBrowsePage(reset: true));
+  }
+
+  void _resetBookFilters() {
+    if (_selectedSubcategory.isEmpty &&
+        _selectedMeta.isEmpty &&
+        _selectedSort == 1) {
+      return;
+    }
+    setState(() {
+      _selectedSubcategory = '';
+      _selectedMeta.clear();
+      _selectedSort = 1;
+    });
+    unawaited(_loadXimalayaBrowsePage(reset: true));
+  }
+
+  void _selectSort(int sortId) {
+    if (_selectedSort == sortId) return;
+    setState(() => _selectedSort = sortId);
+    if (ref.read(browsePlatformProvider) == MusicPlatformId.ximalaya) {
+      unawaited(_loadXimalayaBrowsePage(reset: true));
+    }
+  }
+
+  void _consumeNavigationIntent(ExploreNavigationIntent intent) {
+    if (intent.nonce == _lastIntentNonce) return;
+    _lastIntentNonce = intent.nonce;
+    final platform = ref.read(browsePlatformProvider);
+    if (intent.category case final cat?) {
+      final cats = _categoriesFor(platform);
+      final target = cats.contains(cat) ? cat : '全部';
+      _selectCategory(target);
+      if (_browseScroll.hasClients) {
+        _browseScroll.jumpTo(0);
+      }
+    } else if (intent.searchQuery case final q?) {
+      widget.onTriggerSearch?.call(q);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final platform = ref.watch(browsePlatformProvider);
+    ref.listen(exploreNavigationIntentProvider, (_, next) {
+      if (next != null) _consumeNavigationIntent(next);
+    });
+    final categories = _categoriesFor(platform);
+    final activeCategory = categories.contains(_selectedCategory)
+        ? _selectedCategory
+        : categories.first;
+    final isSpoken = platform == MusicPlatformId.ximalaya;
+    final effectiveSort = isSpoken ? _selectedSort : 1;
+    final hotKeywords = ref.watch(
+      hotKeywordsByCategoryProvider((platform, activeCategory)),
+    );
+    final neteasePlaylists = isSpoken
+        ? null
+        : ref.watch(
+            exploreCategoryPlaylistsProvider((
+              platform,
+              activeCategory,
+              effectiveSort,
+            )),
+          );
+    final xmMetaAsync = isSpoken && activeCategory != '全部'
+        ? ref.watch(
+            ximalayaCategoryMetadataProvider((
+              activeCategory,
+              _selectedSubcategory,
+            )),
+          )
+        : null;
+    final xmMeta = xmMetaAsync?.value;
+    final colorScheme = context.colorScheme;
+    final hPad = context.listInsets.margin;
+    final hasActiveFilters =
+        _selectedSubcategory.isNotEmpty ||
+        _selectedMeta.isNotEmpty ||
+        _selectedSort != 1;
+
+    return CustomScrollView(
+      key: const ValueKey('explore_browse'),
+      controller: _browseScroll,
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(hPad, widget.topPad + 8, hPad, 14),
+          sliver: SliverToBoxAdapter(
+            child: SpringSwap(
+              child: hotKeywords.when(
+                loading: () => const SizedBox.shrink(),
+                error: (_, _) => const SizedBox.shrink(),
+                data: (words) => Column(
+                  key: ValueKey(('hot', platform, activeCategory)),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 10,
+                  children: [
+                    Text(
+                      isSpoken && activeCategory != '全部'
+                          ? '$activeCategory 热门搜索'
+                          : '热门搜索',
+                      style: AppTextStyle.subheadline
+                          .of(context, emphasized: true)
+                          .copyWith(color: colorScheme.onSurfaceVariant),
+                    ),
+                    MotionWrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final w in words.take(10))
+                          LiftedPress(
+                            key: ValueKey(w),
+                            child: PressSurface(
+                              fill: SurfaceLevel.card.colorOf(colorScheme),
+                              shape: AppShape.full,
+                              onPressed: () => widget.onTriggerSearch?.call(w),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 13,
+                                  vertical: 7,
+                                ),
+                                child: Text(
+                                  w,
+                                  style: AppTextStyle.footnote.of(
+                                    context,
+                                    emphasized: true,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: 18 + MediaQuery.textScalerOf(context).scale(20),
+            child: ListView.separated(
+              padding: EdgeInsets.symmetric(horizontal: hPad),
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              itemCount: categories.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final cat = categories[index];
+                return SpringChoicePill(
+                  key: ValueKey('cat-$cat'),
+                  label: cat,
+                  selected: cat == activeCategory,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 15,
+                    vertical: 8,
+                  ),
+                  onPressed: () => _selectCategory(cat),
+                );
+              },
+            ),
+          ),
+        ),
+        if (isSpoken)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 10,
+                children: [
+                  SpringReveal(
+                    visible:
+                        activeCategory != '全部' &&
+                        xmMeta != null &&
+                        (xmMeta.subcategories.isNotEmpty ||
+                            xmMeta.filterGroups.isNotEmpty),
+                    axis: Axis.vertical,
+                    child: xmMeta == null
+                        ? const SizedBox.shrink()
+                        : _BookFinderFilterPanel(
+                            meta: xmMeta,
+                            selectedSubcategory: _selectedSubcategory,
+                            selectedMeta: _selectedMeta,
+                            onSelectSubcategory: _selectSubcategory,
+                            onToggleMeta: _toggleMetaOption,
+                          ),
+                  ),
+                  Row(
+                    children: [
+                      Text(
+                        '排序',
+                        style: AppTextStyle.caption1
+                            .of(context, emphasized: true)
+                            .copyWith(color: colorScheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(width: 10),
+                      for (final (sortId, sortLabel)
+                          in XimalayaClient.categorySorts)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: SpringChoicePill(
+                            key: ValueKey('xm-sort-$sortId'),
+                            label: sortLabel,
+                            compact: true,
+                            autoCenter: false,
+                            selected: _selectedSort == sortId,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 5,
+                            ),
+                            onPressed: () => _selectSort(sortId),
+                          ),
+                        ),
+                      const Spacer(),
+                      SpringReveal(
+                        visible: _xmTotalCount > 0 && !_xmLoadingFirst,
+                        axis: Axis.horizontal,
+                        child: ChangingText(
+                          '共 ${formatCompactCount(_xmTotalCount)} 部',
+                          style: AppTextStyle.caption1
+                              .of(context)
+                              .copyWith(color: colorScheme.onSurfaceVariant),
+                        ),
+                      ),
+                      SpringReveal(
+                        visible: hasActiveFilters && activeCategory != '全部',
+                        axis: Axis.horizontal,
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: TonalButton(
+                            key: const ValueKey('xm-filter-reset'),
+                            size: TonalButtonSize.compact,
+                            label: '重置',
+                            onPressed: _resetBookFilters,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (isSpoken) ...[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 12),
+            sliver: SliverToBoxAdapter(
+              child: SpringSwap(
+                fadeThrough: true,
+                child: _xmLoadingFirst && _xmAlbums.isEmpty
+                    ? const Padding(
+                        key: ValueKey('xm-browse-loading'),
+                        padding: EdgeInsets.only(top: 42),
+                        child: Center(child: ActivityIndicator.page()),
+                      )
+                    : _xmBrowseError != null && _xmAlbums.isEmpty
+                    ? Center(
+                        key: const ValueKey('xm-browse-error'),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 10,
+                          children: [
+                            Text('加载分类专辑失败：$_xmBrowseError'),
+                            TonalButton(
+                              label: '重试',
+                              glyph: AppGlyphs.refresh,
+                              onPressed: () =>
+                                  _loadXimalayaBrowsePage(reset: true),
+                            ),
+                          ],
+                        ),
+                      )
+                    : _xmAlbums.isEmpty
+                    ? Padding(
+                        key: const ValueKey('xm-browse-empty'),
+                        padding: const EdgeInsets.symmetric(vertical: 42),
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: 10,
+                            children: [
+                              Text(
+                                '当前筛选条件下暂无符合的作品',
+                                style: AppTextStyle.subheadline.of(context),
+                              ),
+                              if (hasActiveFilters)
+                                TonalButton(
+                                  size: TonalButtonSize.compact,
+                                  label: '重置筛选条件',
+                                  onPressed: _resetBookFilters,
+                                ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : PlaylistGrid(
+                        key: ValueKey((platform, _xmDisplayedKey)),
+                        items: _xmAlbums,
+                      ),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 4, hPad, widget.bottomPad),
+            sliver: SliverToBoxAdapter(
+              child: SpringReveal(
+                visible: _xmHasMore && _xmAlbums.isNotEmpty,
+                axis: Axis.vertical,
+                child: Center(
+                  child: _xmLoadingMore
+                      ? const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 12),
+                          child: ActivityIndicator(),
+                        )
+                      : TonalButton(
+                          key: const ValueKey('xm-browse-load-more'),
+                          size: TonalButtonSize.compact,
+                          label: _xmTotalCount > _xmAlbums.length
+                              ? '加载更多作品（已显示 ${_xmAlbums.length} / ${formatCompactCount(_xmTotalCount)} 部）'
+                              : '加载更多作品',
+                          onPressed: () =>
+                              _loadXimalayaBrowsePage(reset: false),
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ] else
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, widget.bottomPad),
+            sliver: SliverToBoxAdapter(
+              child: SpringSwap(
+                fadeThrough: true,
+                child: neteasePlaylists!.when(
+                  loading: () => const Padding(
+                    padding: EdgeInsets.only(top: 42),
+                    child: Center(child: ActivityIndicator.page()),
+                  ),
+                  error: (e, _) => Center(child: Text('加载分类歌单失败：$e')),
+                  data: (playlists) => PlaylistGrid(
+                    key: ValueKey((platform, activeCategory, effectiveSort)),
+                    items: playlists,
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

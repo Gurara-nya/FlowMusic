@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart' show appBuildName, appBuildNumber;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -252,6 +253,18 @@ class SettingsPage extends ConsumerWidget {
                 value: settings.showRomanization,
                 onChanged: notifier.setShowRomanization,
               ),
+              if (defaultTargetPlatform == TargetPlatform.windows)
+                ListItem.toggle(
+                  leading: const GlyphIcon(MusicGlyphs.volume),
+                  title: const Text('关闭窗口时最小化到系统托盘'),
+                  subtitle: const Text(
+                    '点击右上角 × 退入右下角托盘继续后台播放',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  value: settings.closeToTray,
+                  onChanged: notifier.setCloseToTray,
+                ),
             ],
           ),
 

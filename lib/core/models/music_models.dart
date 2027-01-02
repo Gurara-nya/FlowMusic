@@ -427,6 +427,82 @@ class PlaylistSummary {
       isChart: isChart || json['ToplistType'] != null,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    if (coverUrl != null) 'coverUrl': coverUrl,
+    'trackCount': trackCount,
+    'playCount': playCount,
+    if (creatorName != null) 'creatorName': creatorName,
+    if (anchorUid != null) 'anchorUid': anchorUid,
+    if (description != null) 'description': description,
+    if (updateFrequency != null) 'updateFrequency': updateFrequency,
+    if (categoryTitle != null) 'categoryTitle': categoryTitle,
+    if (rankLabel != null) 'rankLabel': rankLabel,
+    if (isFinished != null) 'isFinished': isFinished,
+    if (score != null) 'score': score,
+    if (isLikedList) 'isLikedList': true,
+    if (isChart) 'isChart': true,
+    if (isAlbum) 'isAlbum': true,
+    if (isVip) 'isVip': true,
+    if (isPaid) 'isPaid': true,
+    'platform': platform.id,
+  };
+
+  factory PlaylistSummary.fromCacheJson(Map<String, dynamic> json) {
+    final platform = MusicPlatformId.fromId(json['platform']?.toString());
+    final rawCover = json['coverUrl'] ?? json['picUrl'] ?? json['coverImgUrl'];
+    return PlaylistSummary(
+      id: _asInt(json['id']),
+      name: (json['name'] ?? '未命名').toString(),
+      coverUrl: platform == MusicPlatformId.ximalaya
+          ? normalizeXimalayaImage(rawCover)
+          : _httpsOrNull(rawCover),
+      trackCount: _asInt(json['trackCount']),
+      playCount: _asInt(json['playCount']),
+      creatorName: json['creatorName']?.toString(),
+      anchorUid: _asNullableInt(json['anchorUid']),
+      description: json['description']?.toString(),
+      updateFrequency: json['updateFrequency']?.toString(),
+      categoryTitle: json['categoryTitle']?.toString(),
+      rankLabel: json['rankLabel']?.toString(),
+      isFinished: json['isFinished'] is bool ? json['isFinished'] as bool : null,
+      score: (json['score'] as num?)?.toDouble(),
+      isLikedList: json['isLikedList'] == true,
+      isChart: json['isChart'] == true,
+      isAlbum: json['isAlbum'] == true,
+      isVip: json['isVip'] == true,
+      isPaid: json['isPaid'] == true,
+      platform: platform,
+    );
+  }
+}
+
+@immutable
+class NeteaseCloudHistoryEntry {
+  const NeteaseCloudHistoryEntry({
+    required this.track,
+    required this.playedAtMs,
+  });
+
+  final Track track;
+  final int playedAtMs;
+
+  Map<String, dynamic> toJson() => {
+    'track': track.toJson(),
+    'playedAtMs': playedAtMs,
+  };
+
+  factory NeteaseCloudHistoryEntry.fromJson(Map<String, dynamic> json) {
+    final trackJson = json['track'] is Map<String, dynamic>
+        ? json['track'] as Map<String, dynamic>
+        : json;
+    return NeteaseCloudHistoryEntry(
+      track: Track.fromNeteaseJson(trackJson),
+      playedAtMs: _asInt(json['playedAtMs'] ?? json['playTime']),
+    );
+  }
 }
 
 @immutable

@@ -5,6 +5,7 @@ import 'package:flowmusic/app.dart';
 import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/models/lyric_models.dart';
 import 'package:flowmusic/core/models/music_models.dart';
+import 'package:flowmusic/core/player/playback_output.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
 import 'package:flowmusic/core/providers/netease_client.dart';
 import 'package:flowmusic/core/providers/ximalaya_client.dart';
@@ -750,6 +751,7 @@ class FakeXimalayaClient extends XimalayaClient {
 /// Deterministic in-memory NetEase provider so widget & JumpWatch tests exercise
 /// rich UI states without real HTTP sockets or network images.
 class FakeNeteaseClient extends NeteaseClient {
+  FakeNeteaseClient({super.initialCookie});
   @override
   Future<List<PlaylistSummary>> fetchRecommendedPlaylists({
     int limit = 18,
@@ -889,6 +891,7 @@ class FlowTestApp {
     XimalayaClient? ximalayaClient,
     Map<String, Object>? extraPrefs,
     ReleaseFeed? updates,
+    PlaybackOutput Function()? outputFactory,
   }) async {
     debugDefaultTargetPlatformOverride = platform;
     tester.view
@@ -913,7 +916,9 @@ class FlowTestApp {
         ximalayaClientProvider.overrideWithValue(
           ximalayaClient ?? FakeXimalayaClient(),
         ),
-        audioEngineEnabledProvider.overrideWithValue(false),
+        audioEngineEnabledProvider.overrideWithValue(outputFactory != null),
+        if (outputFactory != null)
+          playbackOutputFactoryProvider.overrideWithValue(outputFactory),
       ],
     );
     addTearDown(state.dispose);

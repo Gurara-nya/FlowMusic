@@ -3,7 +3,7 @@ import 'package:flowmusic/core/library/saved_collections.dart';
 import 'package:flowmusic/core/models/music_models.dart';
 import 'package:flowmusic/core/player/listening_progress.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
-import 'package:flowmusic/core/spoken/source.dart';
+import 'package:flowmusic/features/platform/platform_hub_pages.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -13,7 +13,7 @@ void main() {
   setUpAll(loadFonts);
 
   testWidgets(
-    'library isolates NetEase and Ximalaya collections, supports native login sheet and two-way cloud subscription sync',
+    'platform hubs isolate NetEase and Ximalaya libraries, support login sheet and two-way cloud subscription sync',
     (t) async {
       final xm = FakeXimalayaClient(
         initialCookie: '1&_token=7788&valid_session',
@@ -32,8 +32,12 @@ void main() {
       await player.toggleLike(sampleTracks.first);
       await player.toggleLike(sampleSpokenTracks.first);
 
-      // 1. NetEase Library shows only NetEase likes & account
-      await app.go(FlowTab.library);
+      // 1. NetEase Hub -> 我的音乐库 shows only NetEase likes & account
+      await app.go(FlowTab.netease);
+      app.state
+          .read(neteaseHubSectionProvider.notifier)
+          .select(NeteaseHubSection.library);
+      await app.run(820);
       expect(find.text('我喜欢的音乐'), findsOneWidget);
       expect(find.text(' 首歌曲'), findsOneWidget);
       expect(
@@ -45,9 +49,12 @@ void main() {
       );
       expect(find.text('流光听书人'), findsNothing);
 
-      // 2. Switch to Ximalaya Library -> shows Ximalaya account, VIP badge, likes & cloud 我的订阅
-      await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
-      await app.run(900);
+      // 2. Ximalaya Hub -> 订阅与历史 shows Ximalaya account, VIP badge, likes & cloud 我的订阅
+      await app.go(FlowTab.ximalaya);
+      app.state
+          .read(ximalayaHubSectionProvider.notifier)
+          .select(XimalayaHubSection.library);
+      await app.run(860);
       expect(find.text('流光听书人'), findsOneWidget);
       expect(find.text('VIP 会员'), findsOneWidget);
       expect(find.text('我喜欢的声音'), findsOneWidget);
@@ -60,9 +67,9 @@ void main() {
         1,
       );
       expect(find.text('我的订阅 (1)'), findsOneWidget);
-      expect(find.text('晚间历史漫谈'), findsOneWidget);
+      expect(find.text('晚间历史漫谈'), findsWidgets);
 
-      // 3. Open multi-page Ximalaya album on Home tab -> verify range pills, sort toggle, resume button & cloud subscribe sync
+      // 3. Open multi-page Ximalaya album on Ximalaya Featured -> verify range pills, sort toggle, resume button & cloud subscribe sync
       app.state
           .read(listeningProgressProvider.notifier)
           .recordProgress(
@@ -84,7 +91,10 @@ void main() {
             immediateSave: true,
           );
 
-      await app.go(FlowTab.home);
+      app.state
+          .read(ximalayaHubSectionProvider.notifier)
+          .select(XimalayaHubSection.featured);
+      await app.run(820);
       await t.tap(find.text('深空纪元有声剧').first);
       await app.run(900);
 

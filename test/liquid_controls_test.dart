@@ -373,7 +373,7 @@ void main() {
       final dock = t.getRect(find.byType(PersistentMiniPlayerHost));
       position.jumpTo(position.maxScrollExtent);
       await step(t, 22);
-      final label = find.text('云音乐飙升榜').first;
+      final label = find.text('深空纪元有声剧').first;
       position.jumpTo(
         position.pixels - (dock.center.dy - t.getCenter(label).dy),
       );
@@ -642,7 +642,7 @@ void main() {
       await step(t, 54);
       final dockTop = t.getTopLeft(find.byType(PersistentMiniPlayerHost)).dy;
       expect(find.byKey(const ValueKey('home_shelves')), findsOneWidget);
-      final title = find.text('今日热歌');
+      final title = find.text('网易云 · 最近播放');
       expect(t.getBottomRight(title).dy, lessThan(dockTop));
       for (final icon in [Glyphs.search, AppGlyphs.refresh]) {
         final target = find
@@ -709,7 +709,7 @@ void main() {
         greaterThan(origin.bottom),
         reason: 'A solid footer cannot refract a list outside its viewport',
       );
-      final last = find.text('云音乐飙升榜');
+      final last = find.text('深空纪元有声剧');
       position.jumpTo(position.maxScrollExtent);
       await step(t, 28);
       expect(t.getBottomLeft(last).dy, lessThanOrEqualTo(origin.top - 12));

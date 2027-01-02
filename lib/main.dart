@@ -9,8 +9,8 @@ import 'app/player_effects.dart';
 import 'app/shell.dart';
 import 'core/player/system_playback.dart';
 import 'core/settings/app_settings.dart';
-import 'core/spoken/source.dart';
 import 'core/update/update_controller.dart';
+import 'features/platform/platform_hub_pages.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,8 +22,10 @@ Future<void> main(List<String> args) async {
   );
   if (args.contains('--ximalaya-login') ||
       args.contains('--ximalaya-subscriptions')) {
-    unawaited(root.read(flowSourceProvider.notifier).select(FlowSource.spoken));
-    root.read(flowTabProvider.notifier).select(FlowTab.library);
+    root.read(flowTabProvider.notifier).select(FlowTab.ximalaya);
+    root
+        .read(ximalayaHubSectionProvider.notifier)
+        .select(XimalayaHubSection.library);
   }
   startFlowMusic(root);
   unawaited(_checkAfterLaunch(root));

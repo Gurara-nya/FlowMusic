@@ -21,6 +21,7 @@ import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/track_menu.dart';
 import '../explore/explore_page.dart';
 import '../library/library_page.dart';
+import '../platform/platform_hub_pages.dart';
 import 'anchor_detail_page.dart';
 
 /// Cover-tinted collection with in-place track search, ascending/descending
@@ -388,13 +389,16 @@ class _CollectionDetailPageState extends ConsumerState<CollectionDetailPage> {
     final notifier = ref.read(exploreNavigationIntentProvider.notifier);
     if (XimalayaClient.exploreCategories.contains(tag)) {
       notifier.openCategory(tag);
+      ref
+          .read(ximalayaHubSectionProvider.notifier)
+          .select(XimalayaHubSection.bookFinder);
     } else {
       notifier.openSearch(tag);
     }
-    if (ref.read(flowTabProvider) == FlowTab.explore) {
+    if (ref.read(flowTabProvider) == FlowTab.ximalaya) {
       Navigator.of(context).popUntil((r) => r.isFirst);
     } else {
-      ref.read(flowTabProvider.notifier).select(FlowTab.explore);
+      ref.read(flowTabProvider.notifier).select(FlowTab.ximalaya);
     }
   }
 

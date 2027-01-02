@@ -21,6 +21,8 @@ class SystemArtwork {
 
   static final _shared = SystemArtwork();
   static Future<Uri?> forTrack(Track track) => _shared.resolve(track);
+  static Future<Uri?> peekCachedForTrack(Track track) =>
+      _shared.peekCached(track.resizedCover(512));
 
   final CoverSource _source;
   final Future<Directory> Function() _directory;
@@ -28,6 +30,26 @@ class SystemArtwork {
 
   Future<Uri?> resolve(Track track) async {
     return resolveImage(track.resizedCover(512));
+  }
+
+  /// Returns an existing local disk-cached cover URI without performing any
+  /// network fetch, suitable for fast MediaBrowser / Android Auto listings.
+  Future<Uri?> peekCached(String? url) async {
+    if (url == null || url.isEmpty) return null;
+    try {
+      final root = await _directory();
+      final folder = Directory('${root.path}/flowmusic-now-playing');
+      if (!await folder.exists()) return null;
+      final id = sha256.convert(utf8.encode(url));
+      final base = '${folder.path}/$id';
+      for (final ext in const ['png', 'jpg']) {
+        final file = File('$base.$ext');
+        if (await file.exists() && await file.length() > 0) {
+          return file.uri;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   static Future<Uri?> forSpokenCover(String? url) => _shared.resolveImage(url);

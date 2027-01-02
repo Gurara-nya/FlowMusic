@@ -47,6 +47,7 @@ class ExpandingSurface extends StatefulWidget {
     required this.builder,
     this.enabled = true,
     this.onChanged,
+    this.expandSignal,
   });
 
   /// A scrollable that reaches its leading edge can hand its remaining
@@ -67,6 +68,7 @@ class ExpandingSurface extends StatefulWidget {
   final SurfaceBuilder builder;
   final bool enabled;
   final ValueChanged<double>? onChanged;
+  final ValueListenable<int>? expandSignal;
   @override
   State<ExpandingSurface> createState() => _ExpandingSurfaceState();
 }
@@ -90,6 +92,28 @@ class _ExpandingSurfaceState extends State<ExpandingSurface>
   bool _drag = false;
   double _origin = 0;
   double _travel = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.expandSignal?.addListener(_handleExpandSignal);
+  }
+
+  @override
+  void didUpdateWidget(ExpandingSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expandSignal != widget.expandSignal) {
+      oldWidget.expandSignal?.removeListener(_handleExpandSignal);
+      widget.expandSignal?.addListener(_handleExpandSignal);
+    }
+  }
+
+  void _handleExpandSignal() {
+    if (!mounted || !widget.enabled) return;
+    if (_amount.target < .5) {
+      _set(true);
+    }
+  }
 
   void _set(bool open, {double? velocity, bool cancelled = false}) {
     if (!mounted) return;
@@ -155,6 +179,7 @@ class _ExpandingSurfaceState extends State<ExpandingSurface>
 
   @override
   void dispose() {
+    widget.expandSignal?.removeListener(_handleExpandSignal);
     final entry = _back;
     _back = null;
     final route = _route;

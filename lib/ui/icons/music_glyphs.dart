@@ -316,4 +316,14 @@ abstract final class MusicGlyphs {
       role: GlyphRole.detail,
     ),
   ]);
+
+  /// Headphones for audiobook / spoken-audio hub.
+  static const headphones = Glyph([
+    GlyphPath(
+      'M4.5 13.4V11.8C4.5 7.5 7.8 4.2 12 4.2C16.2 4.2 19.5 7.5 19.5 11.8V13.4',
+      role: GlyphRole.line,
+    ),
+    GlyphBox(3.4, 12.2, 7.2, 18.8, 1.8),
+    GlyphBox(16.8, 12.2, 20.6, 18.8, 1.8),
+  ]);
 }

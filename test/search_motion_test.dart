@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/models/music_models.dart';
 import 'package:flowmusic/core/settings/app_settings.dart';
+import 'package:flowmusic/features/platform/platform_hub_pages.dart';
 import 'package:flowmusic/ui/ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -39,7 +40,11 @@ void main() {
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await app.state.read(appSettingsProvider.notifier).setTextScale(1.35);
       await app.run(650);
-      await app.go(FlowTab.explore);
+      await app.go(FlowTab.netease);
+      app.state
+          .read(neteaseHubSectionProvider.notifier)
+          .select(NeteaseHubSection.categories);
+      await app.run(720);
       app.forget();
       final search = find.byWidgetPredicate(
         (w) => w is GlyphIcon && w.glyph == Glyphs.search,
@@ -74,7 +79,7 @@ void main() {
       expect(find.text('无尽地平线'), findsOneWidget);
       expect(find.text('晨雾漫游'), findsNothing);
       app.forget();
-      await t.tap(find.text('返回分类'));
+      await t.tap(find.text('返回'));
       await app.run(880);
       expect(find.text('热门搜索'), findsOneWidget);
       expect(find.byType(EditableText), findsNothing);

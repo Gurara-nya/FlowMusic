@@ -1,6 +1,7 @@
 import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/library/saved_collections.dart';
 import 'package:flowmusic/core/settings/app_settings.dart';
+import 'package:flowmusic/features/platform/platform_hub_pages.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -68,7 +69,11 @@ void main() {
       expect(app.state.read(savedCollectionsProvider).single.id, 2001);
       await t.binding.handlePopRoute();
       await app.run(920);
-      await app.go(FlowTab.library);
+      await app.go(FlowTab.netease);
+      app.state
+          .read(neteaseHubSectionProvider.notifier)
+          .select(NeteaseHubSection.library);
+      await app.run(720);
       final card = find.byKey(const ValueKey('saved-playlist-2001'));
       expect(card, findsOneWidget);
       await t.ensureVisible(card);

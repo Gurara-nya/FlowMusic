@@ -295,9 +295,9 @@ void main() {
       await app.run(750);
       check('collapse');
       for (final tab in [
-        FlowTab.explore,
+        FlowTab.netease,
         FlowTab.settings,
-        FlowTab.library,
+        FlowTab.ximalaya,
         FlowTab.home,
       ]) {
         await app.go(tab, 112);

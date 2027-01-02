@@ -1,3 +1,4 @@
+import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
 import 'package:flowmusic/features/player/now_playing_page.dart';
 import 'package:flowmusic/features/player/player_layout.dart';
@@ -205,6 +206,7 @@ void main() {
     'portrait shelves show whole covers and both song columns including their controls',
     (t) async {
       final app = await open(t, portrait);
+      await app.go(FlowTab.netease);
       final band = key('featured-records');
       expect(band, findsOneWidget);
       final illustrations = find.descendant(

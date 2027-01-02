@@ -232,17 +232,11 @@ void main() {
         final heading = t.getTopLeft(find.text('甄选歌单').first);
         final headingLabel = find.descendant(
           of: home,
-          matching: find.text('推荐'),
+          matching: find.text('首页'),
         );
-        final picker = find.descendant(
-          of: home,
-          matching: find.byKey(const ValueKey('source-choice')),
-        );
-        expect(picker, findsOneWidget);
-        final title = t.getTopLeft(
-          headingLabel.evaluate().isEmpty ? picker : headingLabel.first,
-        );
-        expect(t.getRect(picker).right, lessThan(width - 80));
+        expect(headingLabel, findsOneWidget);
+        final title = t.getTopLeft(headingLabel.first);
+        expect(t.getRect(headingLabel.first).right, lessThan(width - 80));
         expect(dock.left, closeTo(nav.left, .05));
         expect(dock.right, closeTo(nav.right, .05));
         expect(heading.dx, closeTo(card.left, .05));

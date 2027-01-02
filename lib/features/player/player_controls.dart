@@ -3,12 +3,20 @@ part of 'now_playing_page.dart';
 class _PlayerCaption extends StatelessWidget {
   const _PlayerCaption({
     required this.track,
+    required this.timeline,
+    required this.lyrics,
+    required this.isPlaying,
+    required this.expansion,
     required this.foreground,
     required this.compact,
     required this.like,
     required this.onOpen,
   });
   final Track track;
+  final PlaybackTimeline timeline;
+  final ParsedLyrics lyrics;
+  final bool isPlaying;
+  final double expansion;
   final Color foreground;
   final double compact;
   final Widget like;
@@ -45,39 +53,15 @@ class _PlayerCaption extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 2),
-                // The artist and album share a baseline and change together.
-                // A shorter incoming artist must not move the outgoing album.
-                SpringSwap(
-                  resizes: false,
-                  child: LayoutBuilder(
-                    key: ValueKey((track.artistNames, track.album.name)),
-                    builder: (context, box) => Row(
-                      children: [
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: box.maxWidth),
-                          child: Text(
-                            track.artistNames,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: byline,
-                          ),
-                        ),
-                        if (track.album.name.isNotEmpty)
-                          Expanded(
-                            child: Text(
-                              ' · ${track.album.name}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: byline.copyWith(
-                                color: subtitle.withValues(
-                                  alpha: subtitle.a * show,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
+                _LiveCaptionByline(
+                  track: track,
+                  timeline: timeline,
+                  lyrics: lyrics,
+                  isPlaying: isPlaying,
+                  expansion: expansion,
+                  showAlbumShare: show,
+                  bylineStyle: byline,
+                  subtitleColor: subtitle,
                 ),
               ],
             ),
@@ -97,6 +81,262 @@ class _PlayerCaption extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Efficiently tracks active lyric line changes on [timeline] without
+/// invalidating parent layouts on intra-line ticks. Shows the active lyric
+/// line in the minimized bottom dock and smooth-fades back to artist/album
+/// when expanded or when no lyric line is active.
+class _LiveCaptionByline extends StatefulWidget {
+  const _LiveCaptionByline({
+    required this.track,
+    required this.timeline,
+    required this.lyrics,
+    required this.isPlaying,
+    required this.expansion,
+    required this.showAlbumShare,
+    required this.bylineStyle,
+    required this.subtitleColor,
+  });
+
+  final Track track;
+  final PlaybackTimeline timeline;
+  final ParsedLyrics lyrics;
+  final bool isPlaying;
+  final double expansion;
+  final double showAlbumShare;
+  final TextStyle bylineStyle;
+  final Color subtitleColor;
+
+  @override
+  State<_LiveCaptionByline> createState() => _LiveCaptionBylineState();
+}
+
+class _LiveCaptionBylineState extends State<_LiveCaptionByline> {
+  int _activeIndex = -1;
+
+  bool get _canRollLyrics =>
+      widget.track.platform != MusicPlatformId.ximalaya &&
+      !widget.lyrics.isEmpty &&
+      !widget.lyrics.isPlainIntro;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.timeline.addListener(_onTick);
+    _syncLine(notify: false);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveCaptionByline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.timeline != widget.timeline) {
+      oldWidget.timeline.removeListener(_onTick);
+      widget.timeline.addListener(_onTick);
+    }
+    if (oldWidget.lyrics != widget.lyrics || oldWidget.track != widget.track) {
+      _syncLine(notify: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.timeline.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() => _syncLine(notify: true);
+
+  void _syncLine({required bool notify}) {
+    final next = _canRollLyrics
+        ? widget.lyrics.activeLineIndex(widget.timeline.value)
+        : -1;
+    if (next == _activeIndex) return;
+    if (notify && mounted) {
+      setState(() => _activeIndex = next);
+    } else {
+      _activeIndex = next;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final track = widget.track;
+    final showLiveLyric =
+        widget.expansion < 0.08 &&
+        _canRollLyrics &&
+        widget.isPlaying &&
+        _activeIndex >= 0 &&
+        _activeIndex < widget.lyrics.lines.length;
+
+    final lyricLine = showLiveLyric
+        ? widget.lyrics.lines[_activeIndex].text.trim()
+        : '';
+
+    return SpringSwap(
+      resizes: false,
+      child: lyricLine.isNotEmpty
+          ? Align(
+              key: ValueKey(('dock-lyric', track.id, _activeIndex)),
+              alignment: Alignment.centerLeft,
+              child: Text(
+                lyricLine,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: widget.bylineStyle.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            )
+          : LayoutBuilder(
+              key: ValueKey((track.artistNames, track.album.name)),
+              builder: (context, box) => Row(
+                children: [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: box.maxWidth),
+                    child: Text(
+                      track.artistNames,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: widget.bylineStyle,
+                    ),
+                  ),
+                  if (track.album.name.isNotEmpty)
+                    Expanded(
+                      child: Text(
+                        ' · ${track.album.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: widget.bylineStyle.copyWith(
+                          color: widget.subtitleColor.withValues(
+                            alpha: widget.subtitleColor.a * widget.showAlbumShare,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+/// Two-line synced lyric preview pill displayed directly on the phone portrait
+/// cover view (`封面` mode). Tapping opens the full-screen karaoke lyrics pane.
+class _CoverInlineLyricsPreview extends ConsumerStatefulWidget {
+  const _CoverInlineLyricsPreview({
+    required this.timeline,
+    required this.lyrics,
+    required this.onTap,
+  });
+
+  final PlaybackTimeline timeline;
+  final ParsedLyrics lyrics;
+  final VoidCallback onTap;
+
+  @override
+  ConsumerState<_CoverInlineLyricsPreview> createState() =>
+      _CoverInlineLyricsPreviewState();
+}
+
+class _CoverInlineLyricsPreviewState
+    extends ConsumerState<_CoverInlineLyricsPreview> {
+  int _activeIndex = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.timeline.addListener(_onTick);
+    _activeIndex = widget.lyrics.activeLineIndex(widget.timeline.value);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CoverInlineLyricsPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.timeline != widget.timeline) {
+      oldWidget.timeline.removeListener(_onTick);
+      widget.timeline.addListener(_onTick);
+    }
+    if (oldWidget.lyrics != widget.lyrics) {
+      _activeIndex = widget.lyrics.activeLineIndex(widget.timeline.value);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.timeline.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() {
+    final next = widget.lyrics.activeLineIndex(widget.timeline.value);
+    if (next != _activeIndex && mounted) {
+      setState(() => _activeIndex = next);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final showTrans = ref.watch(
+      appSettingsProvider.select((s) => s.showTranslation),
+    );
+    final lines = widget.lyrics.lines;
+    if (lines.isEmpty) return const SizedBox.shrink();
+
+    final idx = _activeIndex >= 0 ? _activeIndex : 0;
+    final current = lines[idx.clamp(0, lines.length - 1)];
+    final secondary =
+        (showTrans &&
+            current.translation != null &&
+            current.translation!.trim().isNotEmpty)
+        ? current.translation!.trim()
+        : (idx + 1 < lines.length ? lines[idx + 1].text.trim() : '');
+
+    return GestureDetector(
+      onTap: widget.onTap,
+      behavior: HitTestBehavior.opaque,
+      child: DecoratedBox(
+        decoration: const ShapeDecoration(
+          color: Color(0x9A14161B),
+          shape: RoundedSuperellipseBorder(
+            borderRadius: BorderRadius.all(Radius.circular(14)),
+            side: BorderSide(color: Color(0x28FFFFFF), width: 0.8),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              ChangingText(
+                current.text,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Color(0xFFFFFFFF),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.25,
+                ),
+              ),
+              if (secondary.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                ChangingText(
+                  secondary,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Color(0xBDFFFFFF),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    height: 1.2,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

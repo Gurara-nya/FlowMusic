@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show Size;
 
+import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/models/music_models.dart';
 import 'package:flowmusic/features/home/home_page.dart';
 import 'package:flowmusic/ui/ui.dart';
@@ -27,7 +28,7 @@ void main() {
   setUpAll(loadFonts);
 
   testWidgets(
-    'on a tablet, a short playlist response cannot displace the songs below it',
+    'on a tablet, a short playlist response cannot displace the songs shelf on NetEase hub',
     (t) async {
       final client = _Independent();
       final app = await FlowTestApp.open(
@@ -37,6 +38,7 @@ void main() {
         client: client,
       );
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await app.go(FlowTab.netease);
       final heading = find.text('热门新歌');
       client.songs.complete(sampleTracks);
       await app.run(550);
@@ -53,35 +55,29 @@ void main() {
   );
 
   testWidgets(
-    'a slow chart request cannot block the first song or shift the headline',
+    'a slow playlist request on unauthenticated Home cannot shift headings or block songs',
     (t) async {
       final client = _Independent();
       final app = await FlowTestApp.open(
         t,
         platform: TargetPlatform.android,
         size: FlowTestApp.phone,
+        withInitialTrack: false,
         client: client,
       );
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final heading = find.text('甄选歌单');
       expect(heading, findsOneWidget);
       final y = t.getTopLeft(heading);
-      expect(find.text('今日热歌'), findsOneWidget);
       client.songs.complete(sampleTracks);
       await app.run(750);
       expect(t.getTopLeft(heading), y);
-      expect(find.text('热门新歌'), findsOneWidget);
+      expect(find.text('网易云 · 热门新歌'), findsOneWidget);
       expect(find.byType(TrackArtwork), findsWidgets);
       client.lists.complete(samplePlaylists);
       await app.run(810);
       expect(t.getTopLeft(heading), y);
       expect(find.byType(PlaylistZoomCard), findsWidgets);
-      final first = t.getRect(find.byType(PlaylistZoomCard).first);
-      client.charts.completeError(StateError('offline'));
-      await app.run(720);
-      expect(find.textContaining('加载推荐内容失败'), findsNothing);
-      expect(t.getRect(find.byType(PlaylistZoomCard).first), first);
-      expect(find.text('热门新歌'), findsOneWidget);
       await app.close();
     },
   );

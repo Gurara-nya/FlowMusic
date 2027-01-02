@@ -1,8 +1,8 @@
 # 流光音乐 · FlowMusic
 
-流光音乐是一个基于 Flutter 与 [prism_ui](https://github.com/chen08209/prism_ui) 的非官方客户端。顶部切换「网易云」与「喜马拉雅」，首页、探索、音乐库与详情页完全复用同一套光学液态玻璃界面并各自保留浏览栈，后台均通过纯 Dart 加密引擎直连并共用同一个原生播放器（网易云支持逐字歌词，喜马拉雅支持倍速、`±15s`、多分集正倒序选集、纯文本节目简介与多端断点续播）。
+流光音乐是一个基于 Flutter 与 [prism_ui](https://github.com/chen08209/prism_ui) 的非官方客户端。采用**「首页 / 网易云 / 喜马拉雅 / 设置」**四一级导航架构：启动即同步双平台云端与本机最近播放并在首页直接呈现（静默恢复上次收听曲目与精确毫秒断点至底栏）、首页支持网易云 + 喜马拉雅双端综合搜索，底栏与手机竖屏封面直接内嵌实时滚动歌词；后台均通过纯 Dart 加密引擎直连并共用同一个原生播放器（网易云支持逐字歌词与红心双向同步，喜马拉雅支持倍速、`±15s`、多分集正倒序选集、纯文本节目简介与跨端断点续播）。
 
-[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.10.0/FlowMusic-1.10.0-17-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.10.0/FlowMusic-1.10.0-17-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.10.0/SHA256.txt)
+[下载最新版](https://github.com/Gurara-nya/FlowMusic/releases/latest) · [Android 通用 APK](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.11.0/FlowMusic-1.11.0-18-Android.apk) · [Windows x64 便携包](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.11.0/FlowMusic-1.11.0-18-Windows-x64.zip) · [文件校验值](https://github.com/Gurara-nya/FlowMusic/releases/download/v1.11.0/SHA256.txt)
 
 <p align="center"><img src="design/flow-v7/home.png" width="30%" alt="推荐与播放条"> <img src="design/flow-v7/lyrics.png" width="30%" alt="逐字歌词"> <img src="design/flow-v7/spoken.png" width="30%" alt="喜马拉雅入口"></p>
 
@@ -29,7 +29,7 @@
 
 - **平板与系统播放控制**
   - 横屏歌单左右分栏，竖屏平板播放器把封面和控制放在歌词上方。歌单、专辑、歌词、评论和队列在顶部可继续下拉返回。播放条的歌名与封面支持横滑切歌。
-  - Android 支持通知栏、锁屏、媒体键和可选的「流光音乐 · 正在播放」桌面小组件，Windows 支持系统媒体面板。系统、应用和后台复用同一个播放器。
+  - Android 支持通知栏场景化快捷控制（听歌「上一首 / 播放·暂停 / 下一首 / ♥红心喜欢」，听书「快退15s / 播放·暂停 / 快进15s / 下一集」）、点击通知或桌面小组件直达播放页、Android 11+ 系统媒体恢复与车载蓝牙曲库浏览、移动网络切换音源自动重连，以及冷启动保留圆角封面的「流光音乐 · 正在播放」桌面小组件；Windows 支持系统媒体面板与右下角原生通知区域托盘后台常驻。系统、应用和后台复用同一个播放器。
 
 - **封面染色与液态玻璃**
   - 保留本地 `prism_ui` 的折射、色散、按压反馈、粘连、导航透镜，以及清透、磨砂和实色选项。深色播放页在石墨灰底色上呈现轻微流光，保留反向慢旋、六组动态透镜、亮度限制和抗色带抖动。六组变化来自程序动画。

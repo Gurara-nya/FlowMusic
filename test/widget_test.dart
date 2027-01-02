@@ -165,8 +165,8 @@ void main() {
       (tester) async {
         final desktop = await FlowTestApp.open(tester, size: FlowTestApp.wide);
         for (final tab in [
-          FlowTab.explore,
-          FlowTab.library,
+          FlowTab.netease,
+          FlowTab.ximalaya,
           FlowTab.settings,
           FlowTab.home,
         ]) {
@@ -183,8 +183,8 @@ void main() {
         expect(find.byType(NavigationDock), findsOneWidget);
         expect(find.byType(PersistentMiniPlayerHost), findsOneWidget);
         for (final tab in [
-          FlowTab.explore,
-          FlowTab.library,
+          FlowTab.netease,
+          FlowTab.ximalaya,
           FlowTab.settings,
           FlowTab.home,
         ]) {
@@ -265,7 +265,7 @@ void main() {
         tester.view.physicalSize = size;
         await app.run(1030);
         expect(identical(tester.element(shelf), initial), isTrue);
-        expect(find.text('今日热歌'), findsOneWidget);
+        expect(find.text('网易云 · 最近播放'), findsOneWidget);
         expect(find.textContaining('3D 封面流'), findsNothing);
       }
       await app.close();
@@ -280,7 +280,7 @@ void main() {
         tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
       );
       final app = await FlowTestApp.open(tester);
-      await app.go(FlowTab.explore);
+      await app.go(FlowTab.netease);
       expect(app.jumps, isNotEmpty);
       await app.close();
     });

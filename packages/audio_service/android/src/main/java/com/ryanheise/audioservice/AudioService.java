@@ -445,6 +445,24 @@ public class AudioService extends MediaBrowserServiceCompat {
                 buildMediaButtonPendingIntent(actionCode));
     }
 
+    NotificationCompat.Action createCustomNotificationAction(String resource, String label, String customActionName) {
+        int iconId = getResourceId(resource);
+        Intent intent = new Intent(this, MediaButtonReceiver.class);
+        intent.setAction(MediaButtonReceiver.ACTION_CUSTOM_ACTION);
+        intent.putExtra(MediaButtonReceiver.EXTRA_CUSTOM_ACTION_NAME, customActionName);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                this,
+                customActionName.hashCode(),
+                intent,
+                flags
+        );
+        return new NotificationCompat.Action(iconId, label, pendingIntent);
+    }
+
     private boolean needCustomMediaControl(MediaControl control) {
         return control.customAction != null;
     }
@@ -535,6 +553,15 @@ public class AudioService extends MediaBrowserServiceCompat {
             final PlaybackStateCompat.CustomAction customAction = createCustomAction(control);
             if (customAction != null) {
                 customActions.add(customAction);
+                if (Build.VERSION.SDK_INT < 33 && control.customAction != null) {
+                    nativeActions.add(
+                        createCustomNotificationAction(
+                            control.icon,
+                            control.label,
+                            control.customAction.name
+                        )
+                    );
+                }
             } else {
                 nativeActions.add(createAction(control.icon, control.label, control.actionCode));
             }
@@ -700,6 +727,11 @@ public class AudioService extends MediaBrowserServiceCompat {
     public void handleDeleteNotification() {
         if (listener == null) return;
         listener.onClose();
+    }
+
+    public void handleCustomAction(String name, Bundle extras) {
+        if (listener == null || name == null) return;
+        listener.onCustomAction(name, extras);
     }
 
 

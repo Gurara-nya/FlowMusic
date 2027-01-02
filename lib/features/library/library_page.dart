@@ -9,6 +9,7 @@ import '../../core/library/saved_collections.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/listening_progress.dart';
 import '../../core/player/player_controller.dart';
+import '../../core/player/recent_history_sync.dart';
 import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
 import '../../ui/ui.dart';
@@ -51,13 +52,90 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     final platform = ref.watch(browsePlatformProvider);
     final isSpoken = platform == MusicPlatformId.ximalaya;
     final settings = ref.watch(appSettingsProvider);
+    final controller = ref.read(playerControllerProvider.notifier);
+    final sync = ref.watch(recentHistorySyncProvider);
+    final userPlaylistsAsync = isSpoken
+        ? ref.watch(ximalayaSubscribedAlbumsProvider)
+        : ref.watch(userPlaylistsProvider);
+    final cloudHistoryAsync = isSpoken
+        ? ref.watch(ximalayaCloudHistoryProvider)
+        : null;
+    final isPlatformLoggedIn = settings.isLoggedInFor(platform);
+
+    return MusicPage(
+      title: '音乐库',
+      hasSources: false,
+      isLoading:
+          isPlatformLoggedIn &&
+          (sync.isSyncing ||
+              userPlaylistsAsync.isRefreshing ||
+              (cloudHistoryAsync?.isRefreshing ?? false)),
+      onRefresh: () => refreshPlatformLibrary(
+        ref,
+        context,
+        platform: platform,
+        controller: controller,
+      ),
+      body: Builder(
+        builder: (innerContext) => LibraryBody(
+          topPad: innerContext.contentTopPadding,
+          bottomPad: BottomInsetScope.of(innerContext) + 28.0,
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> refreshPlatformLibrary(
+  WidgetRef ref,
+  BuildContext context, {
+  required MusicPlatformId platform,
+  required PlayerController controller,
+}) async {
+  final isSpoken = platform == MusicPlatformId.ximalaya;
+  final settings = ref.read(appSettingsProvider);
+  await Future.wait<void>([
+    controller.reloadLocalLibrary(),
+    if (!isSpoken && settings.isLoggedIn) ...[
+      ref.read(recentHistorySyncProvider.notifier).syncNetease(),
+      ref.refresh(userPlaylistsProvider.future).then((_) {}),
+    ],
+    if (isSpoken && settings.isXimalayaLoggedIn) ...[
+      ref.read(recentHistorySyncProvider.notifier).syncXimalaya(),
+      ref.refresh(ximalayaSubscribedAlbumsProvider.future).then((_) {}),
+      ref.refresh(ximalayaCloudHistoryProvider.future).then((_) {}),
+    ],
+  ]);
+  if (context.mounted) {
+    BannerHost.maybeOf(
+      context,
+    )?.show(isSpoken ? '已刷新喜马拉雅订阅与云端收听历史' : '已刷新网易云音乐库与最近播放');
+  }
+}
+
+class LibraryBody extends ConsumerWidget {
+  const LibraryBody({
+    super.key,
+    required this.topPad,
+    required this.bottomPad,
+  });
+
+  final double topPad;
+  final double bottomPad;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final platform = ref.watch(browsePlatformProvider);
+    final isSpoken = platform == MusicPlatformId.ximalaya;
+    final settings = ref.watch(appSettingsProvider);
     final allSaved = ref.watch(savedCollectionsProvider);
     final saved = allSaved.where((e) => e.platform == platform).toList();
     final playback = ref.watch(libraryPresentationProvider);
     final likedTracks = playback.likedFor(platform);
-    final recentTracks = playback.recentFor(platform);
+    final localRecentTracks = playback.recentFor(platform);
     final progress = isSpoken ? ref.watch(listeningProgressProvider) : null;
     final controller = ref.read(playerControllerProvider.notifier);
+    final sync = ref.watch(recentHistorySyncProvider);
 
     final userPlaylistsAsync = isSpoken
         ? ref.watch(ximalayaSubscribedAlbumsProvider)
@@ -67,49 +145,39 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
         : null;
     final isPlatformLoggedIn = settings.isLoggedInFor(platform);
 
-    final cloudHistory =
-        cloudHistoryAsync?.value ?? const <XimalayaCloudHistoryEntry>[];
+    final cloudHistory = isSpoken
+        ? ((cloudHistoryAsync?.value?.isNotEmpty == true)
+              ? cloudHistoryAsync!.value!
+              : sync.ximalayaCloudHistory)
+        : const <XimalayaCloudHistoryEntry>[];
     final spokenHistory = isSpoken
         ? mergeSpokenHistory(
             cloud: cloudHistory,
-            localRecent: recentTracks,
+            localRecent: localRecentTracks,
             progress: progress ?? const ListeningProgressState(),
           )
         : const <SpokenHistoryItem>[];
+    final neteaseMergedRecent = isSpoken
+        ? const <Track>[]
+        : mergeNeteaseRecentTracks(
+            cloud: sync.neteaseCloudSongs,
+            localRecent: localRecentTracks,
+            localTimestamps: playback.localPlayTimestamps,
+          );
+    final recentTracks = isSpoken ? localRecentTracks : neteaseMergedRecent;
     final recentHeroTracks = isSpoken
         ? [for (final h in spokenHistory) h.track]
-        : recentTracks;
+        : neteaseMergedRecent;
 
     final hPad = context.listInsets.margin;
-    final cloudCollections =
-        userPlaylistsAsync.value ?? const <PlaylistSummary>[];
-
-    return MusicPage(
-      title: '音乐库',
-      isLoading:
-          isPlatformLoggedIn &&
-          (userPlaylistsAsync.isRefreshing ||
-              (cloudHistoryAsync?.isRefreshing ?? false)),
-      onRefresh: () async {
-        await Future.wait<void>([
-          controller.reloadLocalLibrary(),
-          if (!isSpoken && settings.isLoggedIn)
-            ref.refresh(userPlaylistsProvider.future).then((_) {}),
-          if (isSpoken && settings.isXimalayaLoggedIn) ...[
-            ref.refresh(ximalayaSubscribedAlbumsProvider.future).then((_) {}),
-            ref.refresh(ximalayaCloudHistoryProvider.future).then((_) {}),
-          ],
-        ]);
-        if (context.mounted) {
-          BannerHost.maybeOf(
-            context,
-          )?.show(isSpoken ? '已刷新喜马拉雅订阅与云端收听历史' : '已刷新音乐库');
-        }
-      },
-      body: Builder(
-        builder: (innerContext) {
-          final topPad = innerContext.contentTopPadding;
-          final bottomPad = BottomInsetScope.of(innerContext) + 28.0;
+    final liveCollections = userPlaylistsAsync.value;
+    final cloudCollections = (liveCollections != null && liveCollections.isNotEmpty)
+        ? liveCollections
+        : (isSpoken
+              ? sync.ximalayaSubscribedAlbums
+              : sync.neteaseUserPlaylists);
+    final innerContext = context;
+    {
 
           return CustomScrollView(
             key: const ValueKey('library_standard'),
@@ -162,7 +230,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                           title: isSpoken ? '最近收听' : '最近播放',
                           subtitle: isSpoken && cloudHistory.isNotEmpty
                               ? '${recentHeroTracks.length} 条记录 · 含云端'
-                              : '${recentHeroTracks.length} 条记录',
+                              : (!isSpoken && sync.neteaseCloudSongs.isNotEmpty
+                                    ? '${recentHeroTracks.length} 首歌曲 · 含云端'
+                                    : '${recentHeroTracks.length} 条记录'),
                           coverUrl:
                               recentHeroTracks.firstOrNull?.resizedCover(512),
                           accentColor: const Color(0xFF4254B8),
@@ -172,7 +242,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                             title: isSpoken ? '最近收听' : '最近播放',
                             subtitle: isSpoken && cloudHistory.isNotEmpty
                                 ? '云端与本机记录 · ${recentHeroTracks.length} 集'
-                                : '本机记录 · ${recentHeroTracks.length} ${isSpoken ? "集" : "首"}',
+                                : (!isSpoken && sync.neteaseCloudSongs.isNotEmpty
+                                      ? '云端与本机记录 · ${recentHeroTracks.length} 首'
+                                      : '本机记录 · ${recentHeroTracks.length} ${isSpoken ? "集" : "首"}'),
                             coverUrl: recentHeroTracks.firstOrNull?.coverUrl,
                             tracks: recentHeroTracks,
                             platform: platform,
@@ -540,19 +612,37 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                       children: [
                         Expanded(
                           child: Text(
-                            '最近听过',
+                            sync.neteaseCloudSongs.isNotEmpty
+                                ? '云端与本机最近播放 (${recentTracks.length})'
+                                : '最近听过 (${recentTracks.length})',
                             style: AppTextStyle.title3.of(
                               innerContext,
                               emphasized: true,
                             ),
                           ),
                         ),
-                        TonalButton(
-                          size: TonalButtonSize.compact,
-                          label: '清空',
-                          onPressed: () =>
-                              controller.clearRecentPlays(platform: platform),
-                        ),
+                        if (isPlatformLoggedIn)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: TonalButton(
+                              key: const ValueKey('ne-history-sync-btn'),
+                              size: TonalButtonSize.compact,
+                              glyph: AppGlyphs.refresh,
+                              label: '同步',
+                              onPressed: () => unawaited(
+                                ref
+                                    .read(recentHistorySyncProvider.notifier)
+                                    .syncNetease(),
+                              ),
+                            ),
+                          ),
+                        if (localRecentTracks.isNotEmpty)
+                          TonalButton(
+                            size: TonalButtonSize.compact,
+                            label: '清空本机',
+                            onPressed: () =>
+                                controller.clearRecentPlays(platform: platform),
+                          ),
                       ],
                     ),
                   ),
@@ -633,16 +723,14 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                           ),
                         ),
                       );
-                    }, childCount: recentTracks.take(20).length),
+                    }, childCount: recentTracks.take(40).length),
                   ),
                 ),
               ] else
                 SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
             ],
           );
-        },
-      ),
-    );
+    }
   }
 }
 

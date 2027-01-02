@@ -2,7 +2,6 @@ import 'package:flowmusic/app/shell.dart';
 import 'package:flowmusic/core/models/music_models.dart';
 import 'package:flowmusic/core/player/player_controller.dart';
 import 'package:flowmusic/core/providers/ximalaya_client.dart';
-import 'package:flowmusic/core/spoken/source.dart';
 import 'package:flowmusic/ui/ui.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,7 +33,7 @@ void main() {
   setUpAll(loadFonts);
 
   testWidgets(
-    'switching top source mounts unified UI pages smoothly, preserves separate stacks and never interrupts playback',
+    'switching across Home, NetEase and Ximalaya tabs preserves independent stacks and never interrupts playback',
     (t) async {
       final app = await FlowTestApp.open(t);
       final player = app.state.read(playerControllerProvider.notifier);
@@ -44,26 +43,28 @@ void main() {
       // Open a NetEase collection detail on Home tab
       await t.tap(find.text(samplePlaylists.first.name).first);
       await app.run(820);
-      expect(FlowShell.isStacked(FlowTab.home, FlowSource.music), isTrue);
+      expect(FlowShell.isStacked(FlowTab.home), isTrue);
       app.forget();
 
-      // Switch top source to Ximalaya: playback continues & Ximalaya Home renders unified shelves
-      await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
-      await app.run(860);
-      app.expectSmooth('switch source to Ximalaya');
+      // Switch to dedicated Ximalaya tab: playback continues & Ximalaya Featured renders shelves
+      await app.go(FlowTab.ximalaya);
+      app.expectSmooth('switch to dedicated Ximalaya tab');
 
       expect(app.state.read(playerControllerProvider).isPlaying, isTrue);
       expect(
         app.state.read(playerControllerProvider).currentTrack?.platform,
         MusicPlatformId.netease,
       );
-      expect(FlowShell.isStacked(FlowTab.home, FlowSource.spoken), isFalse);
+      expect(FlowShell.isStacked(FlowTab.ximalaya), isFalse);
       expect(find.text('热门专辑'), findsOneWidget);
       expect(find.text('喜马拉雅排行榜'), findsOneWidget);
       expect(find.text(sampleSpokenAlbums.first.name), findsWidgets);
 
-      // Open Ximalaya Explore tab and test real-time search -> dual tabs with 专辑 default
-      await app.go(FlowTab.explore);
+      // Switch Ximalaya sub-tab to 分类找书 and test real-time search
+      app.forget();
+      await t.tap(find.text('分类找书'));
+      await app.run(760);
+      app.expectSmooth('switch Ximalaya hub to bookFinder');
       expect(find.text('有声书'), findsOneWidget);
       expect(find.text('相声评书'), findsOneWidget);
 
@@ -77,7 +78,7 @@ void main() {
       );
       await app.run(600);
       await t.enterText(find.byType(EditableText).first, '深空');
-      await app.run(750);
+      await app.run(950);
 
       expect(find.textContaining('专辑 (2)'), findsOneWidget);
       expect(find.textContaining('声音 (3)'), findsOneWidget);
@@ -85,22 +86,25 @@ void main() {
       expect(find.text('深空广播剧'), findsOneWidget);
       expect(find.text('深空纪元有声剧'), findsWidgets);
 
-      // Switch to 主播 tab smoothly and open AnchorDetailPage
+      // Switch to 主播 tab smoothly
       app.forget();
       await t.tap(find.textContaining('主播 (1)'));
       await app.run(720);
       app.expectSmooth('switch search to Ximalaya anchor tab');
       expect(find.text('有声剧场'), findsWidgets);
 
-      // Switch back to NetEase on Home tab -> previous NetEase detail stack is still intact!
-      await app.go(FlowTab.home);
-      await app.state.read(flowSourceProvider.notifier).select(FlowSource.music);
-      await app.run(860);
-      expect(FlowShell.isStacked(FlowTab.home, FlowSource.music), isTrue);
+      // Close search
+      await t.tap(find.text('返回'));
+      await app.run(780);
 
-      // Switch to Ximalaya Home -> open album detail -> test smooth intro expansion & AnchorDetailPage
-      await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
-      await app.run(860);
+      // Switch back to Home tab -> previous NetEase detail stack is still intact!
+      await app.go(FlowTab.home);
+      expect(FlowShell.isStacked(FlowTab.home), isTrue);
+
+      // Switch back to Ximalaya Featured -> open album detail -> test smooth intro expansion & AnchorDetailPage
+      await app.go(FlowTab.ximalaya);
+      await t.tap(find.text('精选榜单'));
+      await app.run(760);
       await t.tap(find.text(sampleSpokenAlbums.first.name).first);
       await app.run(860);
       expect(find.text('展开完整简介'), findsOneWidget);
@@ -122,7 +126,7 @@ void main() {
   );
 
   testWidgets(
-    'Ximalaya Home multi-channel recommendations, Explore multi-level book finder, filtered search and Detail similar books work smoothly',
+    'Home continue listening, Ximalaya Featured multi-channel shelves, Book Finder facets & filtered search work smoothly',
     (t) async {
       final xm = FakeXimalayaClient(
         initialCookie: '1&_token=7788&valid_session',
@@ -151,28 +155,27 @@ void main() {
         },
       );
 
-      // 1. Switch to Ximalaya Home -> verify Continue Listening shelf, 换一批, rank categories & curated channels
-      await app.state.read(flowSourceProvider.notifier).select(FlowSource.spoken);
-      await app.run(900);
+      // 1. Unified Home immediately surfaces Ximalaya Continue Listening without switching tabs!
+      expect(find.text('喜马拉雅 · 继续收听'), findsOneWidget);
+      expect(find.text('第 12 集 · 红岸电波'), findsWidgets);
+      expect(find.textContaining('已听 12:30'), findsWidgets);
 
-      expect(find.text('继续收听'), findsOneWidget);
-      expect(find.text('第 12 集 · 红岸电波'), findsOneWidget);
-      expect(find.textContaining('已听 12:30'), findsOneWidget);
-
-      // Tap "换一批" smoothly
+      // 2. Switch to Ximalaya Hub -> 精选榜单 -> verify 换一批, rank categories & curated channels
+      await app.go(FlowTab.ximalaya);
       app.forget();
       await t.tap(find.byKey(const ValueKey('xm-guess-next')));
       await app.run(720);
-      app.expectSmooth('rotate Guess You Like batch on Home');
+      app.expectSmooth('rotate Guess You Like batch on Ximalaya Featured');
       expect(find.text('群星往事多人剧'), findsWidgets);
 
-      // Scroll down to rank board & curated channels, then switch rank category pill smoothly
-      final homeScroll = find.byKey(const ValueKey('home_shelves')).last;
+      final featuredScroll = find
+          .byKey(const ValueKey('featured_shelves_ximalaya'))
+          .last;
       await _scrollIntoView(
         t,
         app,
         find.byKey(const ValueKey('xm-rank-cat-youshengshu')),
-        homeScroll,
+        featuredScroll,
       );
       await app.run(300);
       app.forget();
@@ -180,11 +183,12 @@ void main() {
       await app.run(720);
       app.expectSmooth('switch Ximalaya rank channel board');
 
-      await _scrollIntoView(t, app, find.text('有声书精选'), homeScroll);
+      await _scrollIntoView(t, app, find.text('有声书精选'), featuredScroll);
       expect(find.text('有声书精选'), findsOneWidget);
 
-      // 2. Open Library -> verify cloud play history surfaces with period badge & breakpoint
-      await app.go(FlowTab.library);
+      // 3. Switch sub-tab to 订阅与历史 -> verify cloud play history surfaces with period badge & breakpoint
+      await t.tap(find.text('订阅与历史'));
+      await app.run(820);
       final libraryScroll = find.byKey(const ValueKey('library_standard')).last;
       await _scrollIntoView(
         t,
@@ -194,15 +198,15 @@ void main() {
       );
       expect(find.text('云端与本机收听历史 (1)'), findsOneWidget);
       expect(find.text('云端 · 今天'), findsOneWidget);
-      expect(find.text('第 12 集 · 红岸电波'), findsOneWidget);
+      expect(find.text('第 12 集 · 红岸电波'), findsWidgets);
 
-      // Tap cloud history row -> starts playback at saved 12:30 breakpoint
       await t.tap(find.byKey(const ValueKey('xm-history-88001')));
       await app.run(500);
       expect(app.state.read(playerControllerProvider).currentTrack?.id, 88001);
 
-      // 3. Open Explore -> test 2-level subcategories, book-finder facet pills & pagination
-      await app.go(FlowTab.explore);
+      // 4. Switch sub-tab to 分类找书 -> test 2-level subcategories, facets & pagination
+      await t.tap(find.text('分类找书'));
+      await app.run(820);
       app.forget();
       await t.tap(find.byKey(const ValueKey('cat-有声书')));
       await app.run(820);
@@ -215,7 +219,6 @@ void main() {
       expect(find.text('是否付费'), findsOneWidget);
       expect(find.text('播讲形式'), findsOneWidget);
 
-      // Scroll down past the floating mini-player so infinite scroll or load-more loads page 2
       final exploreScroll = find.byKey(const ValueKey('explore_browse')).last;
       await t.drag(exploreScroll, const Offset(0, -240));
       await app.run(500);
@@ -227,7 +230,6 @@ void main() {
       }
       expect(find.text('第二页精选有声书'), findsOneWidget);
 
-      // Scroll back up to toggle 已完本 facet pill smoothly
       await _scrollIntoView(
         t,
         app,
@@ -243,7 +245,7 @@ void main() {
       expect(find.text('深空纪元有声剧'), findsNothing);
       expect(find.text('晚间历史漫谈'), findsOneWidget);
 
-      // 4. Test filtered search (仅看免费)
+      // 5. Test filtered search (仅看免费)
       await t.tap(
         find
             .byWidgetPredicate(
@@ -263,7 +265,7 @@ void main() {
       app.expectSmooth('toggle free-only search filter');
       expect(find.textContaining('专辑 (1)'), findsOneWidget);
 
-      // 5. Open album detail -> scroll down to verify "相似好书推荐" shelf renders
+      // 6. Open album detail -> scroll down to verify "相似好书推荐" shelf renders
       await t.tap(find.text('晚间历史漫谈').first);
       await app.run(860);
       await _scrollIntoView(

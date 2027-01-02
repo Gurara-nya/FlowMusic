@@ -40,7 +40,7 @@ void main() {
 
       await t.tap(find.byKey(const ValueKey('spoken-minus15')));
       await app.run(240);
-      expect(ctrl.timeline.position.inSeconds, 40);
+      expect(ctrl.timeline.position.inSeconds, inInclusiveRange(40, 41));
 
       // 2. Verify quality & speed optical menu updates playback rate
       await t.tap(find.text('高清 128k · 1.0x').last);

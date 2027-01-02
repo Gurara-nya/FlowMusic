@@ -1,39 +1,43 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/routes.dart';
 import '../../app/shell.dart';
+import '../../core/library/saved_collections.dart';
 import '../../core/models/music_models.dart';
 import '../../core/player/listening_progress.dart';
 import '../../core/player/player_controller.dart';
+import '../../core/player/recent_history_sync.dart';
 import '../../core/providers/ximalaya_client.dart';
 import '../../core/settings/app_settings.dart';
 import '../../ui/ui.dart';
-import '../../widgets/expandable_text_card.dart';
-import '../../widgets/track_menu.dart';
-import '../../widgets/playlist_zoom_card.dart';
 import '../../widgets/plate.dart';
+import '../../widgets/expandable_text_card.dart';
+import '../../widgets/playlist_zoom_card.dart';
+import '../../widgets/track_menu.dart';
 import '../detail/collection_detail_page.dart';
 import '../explore/explore_page.dart';
+import '../library/login_sheet.dart';
+import '../platform/platform_hub_pages.dart';
 
 // These endpoints have different cache and network latencies. The first
 // usable shelf is allowed to paint before the other requests settle.
-final _songs = FutureProvider.family<List<Track>, MusicPlatformId>((
-  ref,
-  platform,
-) {
-  if (platform == MusicPlatformId.ximalaya) {
-    ref.watch(
-      appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid),
-    );
-  } else {
-    ref.watch(appSettingsProvider.select((s) => s.accountProfile?.userId));
-  }
-  return ref
-      .watch(musicProviderByIdProvider(platform))
-      .fetchDailyRecommendedSongs();
-});
+final dailyRecommendedSongsProvider =
+    FutureProvider.family<List<Track>, MusicPlatformId>((ref, platform) {
+      if (platform == MusicPlatformId.ximalaya) {
+        ref.watch(
+          appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid),
+        );
+      } else {
+        ref.watch(appSettingsProvider.select((s) => s.accountProfile?.userId));
+      }
+      return ref
+          .watch(musicProviderByIdProvider(platform))
+          .fetchDailyRecommendedSongs();
+    });
 
 final recommendedPlaylistsProvider =
     FutureProvider.family<List<PlaylistSummary>, MusicPlatformId>((
@@ -52,27 +56,28 @@ final recommendedPlaylistsProvider =
           .fetchRecommendedPlaylists(limit: 16);
     });
 
-final _charts = FutureProvider.family<List<PlaylistSummary>, MusicPlatformId>((
-  ref,
-  platform,
-) async {
-  final result = await ref
-      .watch(musicProviderByIdProvider(platform))
-      .fetchToplists();
-  return result.take(10).toList(growable: false);
-});
+final officialToplistsProvider =
+    FutureProvider.family<List<PlaylistSummary>, MusicPlatformId>((
+      ref,
+      platform,
+    ) async {
+      final result = await ref
+          .watch(musicProviderByIdProvider(platform))
+          .fetchToplists();
+      return result.take(10).toList(growable: false);
+    });
 
-final _xmGuessPlaylists = FutureProvider.family<List<PlaylistSummary>, int>((
-  ref,
-  page,
-) {
-  ref.watch(appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid));
-  return ref
-      .watch(musicProviderByIdProvider(MusicPlatformId.ximalaya))
-      .fetchRecommendedPlaylistsPage(limit: 16, page: page);
-});
+final xmGuessPlaylistsProvider =
+    FutureProvider.family<List<PlaylistSummary>, int>((ref, page) {
+      ref.watch(
+        appSettingsProvider.select((s) => s.ximalayaAccountProfile?.uid),
+      );
+      return ref
+          .watch(musicProviderByIdProvider(MusicPlatformId.ximalaya))
+          .fetchRecommendedPlaylistsPage(limit: 16, page: page);
+    });
 
-final _xmRankBoard =
+final xmRankBoardProvider =
     FutureProvider.family<List<PlaylistSummary>, (String, String)>((
       ref,
       arg,
@@ -93,18 +98,22 @@ final _xmRankBoard =
       return fallback.take(12).toList(growable: false);
     });
 
-final _xmCuratedChannels = FutureProvider<List<XimalayaHomeChannelSection>>((
-  ref,
-) async {
-  final provider = ref.watch(
-    musicProviderByIdProvider(MusicPlatformId.ximalaya),
-  );
-  if (provider is XimalayaClient) {
-    return provider.fetchHomeCuratedChannels();
-  }
-  return const [];
-});
+final xmCuratedChannelsProvider =
+    FutureProvider<List<XimalayaHomeChannelSection>>((ref) async {
+      final provider = ref.watch(
+        musicProviderByIdProvider(MusicPlatformId.ximalaya),
+      );
+      if (provider is XimalayaClient) {
+        return provider.fetchHomeCuratedChannels();
+      }
+      return const [];
+    });
 
+/// Unified high-density daily workbench Home (`首页`) displaying:
+/// ① Ximalaya Continue Listening horizontal breakpoint cards
+/// ② NetEase Recent Plays high-density multi-column songs & recent playlists
+/// ③ Quick-action capsules (Liked Music, Daily 30 Songs, Liked Audio, Daily Spoken)
+/// ④ My Frequent Playlists & Subscribed Audiobooks shelf
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
 
@@ -113,6 +122,762 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage> {
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      await Future.wait<void>([
+        ref.read(recentHistorySyncProvider.notifier).syncAll(),
+        ref
+            .refresh(
+              dailyRecommendedSongsProvider(MusicPlatformId.netease).future,
+            )
+            .then((_) {}),
+        ref
+            .refresh(
+              recommendedPlaylistsProvider(MusicPlatformId.netease).future,
+            )
+            .then((_) {}),
+        ref
+            .refresh(
+              dailyRecommendedSongsProvider(MusicPlatformId.ximalaya).future,
+            )
+            .then((_) {}),
+        ref.refresh(xmGuessPlaylistsProvider(1).future).then((_) {}),
+        if (ref.read(appSettingsProvider).isXimalayaLoggedIn)
+          ref.refresh(ximalayaCloudHistoryProvider.future).then((_) {}),
+      ]);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = ref.watch(appSettingsProvider);
+    final playback = ref.watch(libraryPresentationProvider);
+    final sync = ref.watch(recentHistorySyncProvider);
+    final progress = ref.watch(listeningProgressProvider);
+    final savedAll = ref.watch(savedCollectionsProvider);
+    final controller = ref.read(playerControllerProvider.notifier);
+
+    final neDailyAsync = ref.watch(
+      dailyRecommendedSongsProvider(MusicPlatformId.netease),
+    );
+    final neRecPlaylistsAsync = ref.watch(
+      recommendedPlaylistsProvider(MusicPlatformId.netease),
+    );
+    final xmDailyAsync = ref.watch(
+      dailyRecommendedSongsProvider(MusicPlatformId.ximalaya),
+    );
+    final xmRecAlbumsAsync = ref.watch(xmGuessPlaylistsProvider(1));
+    final xmCloudLive = ref.watch(ximalayaCloudHistoryProvider).value;
+
+    final effectiveXmCloud = (xmCloudLive != null && xmCloudLive.isNotEmpty)
+        ? xmCloudLive
+        : sync.ximalayaCloudHistory;
+    final spokenTimeline = mergeSpokenHistory(
+      cloud: effectiveXmCloud,
+      localRecent: playback.recentFor(MusicPlatformId.ximalaya),
+      progress: progress,
+    );
+    final xmResumeItems = latestPerAlbumHistory(spokenTimeline, limit: 12);
+
+    final neRecentTracks = mergeNeteaseRecentTracks(
+      cloud: sync.neteaseCloudSongs,
+      localRecent: playback.recentFor(MusicPlatformId.netease),
+      localTimestamps: playback.localPlayTimestamps,
+      limit: 36,
+    );
+    final neDailySongs = neDailyAsync.value ?? const <Track>[];
+    final xmDailyTracks = xmDailyAsync.value ?? const <Track>[];
+    final displayNeTracks = () {
+      if (neRecentTracks.isEmpty) return neDailySongs;
+      if (neRecentTracks.length >= 6 || neDailySongs.isEmpty) {
+        return neRecentTracks;
+      }
+      final seen = <Track>{...neRecentTracks};
+      return <Track>[
+        ...neRecentTracks,
+        for (final s in neDailySongs)
+          if (seen.add(s)) s,
+      ];
+    }();
+
+    final neLiked = playback.likedFor(MusicPlatformId.netease);
+    final xmLiked = playback.likedFor(MusicPlatformId.ximalaya);
+
+    // Frequent playlists & recent collections for NetEase
+    final neSavedAsSummaries = [
+      for (final s in savedAll)
+        if (s.platform == MusicPlatformId.netease)
+          PlaylistSummary(
+            id: s.id,
+            name: s.title,
+            coverUrl: s.coverUrl,
+            creatorName: s.subtitle,
+            isAlbum: s.kind == CollectionKind.album,
+          ),
+    ];
+    final nePersonalPlaylists = _dedupeCollections([
+      ...sync.neteaseRecentCollections,
+      ...neSavedAsSummaries,
+      ...sync.neteaseUserPlaylists,
+    ]);
+
+    // Subscribed & saved audiobooks for Ximalaya
+    final xmSavedAsSummaries = [
+      for (final s in savedAll)
+        if (s.platform == MusicPlatformId.ximalaya)
+          PlaylistSummary(
+            id: s.id,
+            name: s.title,
+            coverUrl: s.coverUrl,
+            creatorName: s.subtitle,
+            isAlbum: true,
+            platform: MusicPlatformId.ximalaya,
+          ),
+    ];
+    final xmPersonalAlbums = _dedupeCollections([
+      ...sync.ximalayaSubscribedAlbums,
+      ...xmSavedAsSummaries,
+    ]);
+
+    final hPad = context.listInsets.margin;
+
+    return MusicPage(
+      title: '首页',
+      hasSources: false,
+      dualSearch: true,
+      isLoading:
+          sync.isSyncing ||
+          neDailyAsync.isRefreshing ||
+          neRecPlaylistsAsync.isRefreshing ||
+          xmRecAlbumsAsync.isRefreshing,
+      onRefresh: _refresh,
+      body: Builder(
+        builder: (innerContext) {
+          final topPad = innerContext.appBarInset + 4;
+          final bottomPad = BottomInsetScope.of(innerContext) + 28.0;
+
+          return RefreshScrollView(
+            key: const ValueKey('home_shelves'),
+            controller: _scrollController,
+            padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
+            semanticChildCount: 6,
+            bounces: true,
+            glyph: MusicGlyphs.musicNote,
+            onRefresh: _refresh,
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                // Optional compact account connect strip when either account is not signed in
+                if (!settings.isLoggedIn || !settings.isXimalayaLoggedIn)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: _CompactAccountConnectStrip(
+                        neteaseLoggedIn: settings.isLoggedIn,
+                        ximalayaLoggedIn: settings.isXimalayaLoggedIn,
+                      ),
+                    ),
+                  ),
+
+                // ① Ximalaya Continue Listening (or quick spoken shelf if no history yet)
+                if (xmResumeItems.isNotEmpty) ...[
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 9),
+                    sliver: SliverToBoxAdapter(
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: _ShelfHeading(title: '喜马拉雅 · 继续收听'),
+                          ),
+                          TonalButton(
+                            key: const ValueKey('xm-resume-all'),
+                            size: TonalButtonSize.compact,
+                            label: '全部历史',
+                            onPressed: () {
+                              ref
+                                  .read(ximalayaHubSectionProvider.notifier)
+                                  .select(XimalayaHubSection.library);
+                              ref
+                                  .read(flowTabProvider.notifier)
+                                  .select(FlowTab.ximalaya);
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: ContinueListeningShelf(
+                      items: xmResumeItems,
+                      inset: hPad,
+                    ),
+                  ),
+                ],
+
+                // ② NetEase Recent Plays (high-density 3-row multi-column songs)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    hPad,
+                    xmResumeItems.isNotEmpty ? 16 : 6,
+                    hPad,
+                    8,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _ShelfHeading(
+                            title: neRecentTracks.isNotEmpty
+                                ? '网易云 · 最近播放'
+                                : (settings.isLoggedIn
+                                      ? '网易云 · 每日歌曲推荐'
+                                      : '网易云 · 热门新歌'),
+                          ),
+                        ),
+                        TonalButton(
+                          key: const ValueKey('ne-home-play-all'),
+                          size: TonalButtonSize.compact,
+                          glyph: MusicGlyphs.play,
+                          label: '播放全部',
+                          onPressed: displayNeTracks.isEmpty
+                              ? null
+                              : () => controller.playQueue(displayNeTracks),
+                        ),
+                        SpringReveal(
+                          visible: neRecentTracks.isNotEmpty,
+                          axis: Axis.horizontal,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 8),
+                            child: TonalButton(
+                              key: const ValueKey('ne-recent-all'),
+                              size: TonalButtonSize.compact,
+                              label: '全部',
+                              onPressed: () {
+                                ref
+                                    .read(neteaseHubSectionProvider.notifier)
+                                    .select(NeteaseHubSection.library);
+                                ref
+                                    .read(flowTabProvider.notifier)
+                                    .select(FlowTab.netease);
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: SpringSwap(
+                    resizes: false,
+                    child: displayNeTracks.isEmpty
+                        ? _PendingSongs(
+                            inset: hPad,
+                            retry: neDailyAsync.hasError
+                                ? () => ref.invalidate(
+                                    dailyRecommendedSongsProvider(
+                                      MusicPlatformId.netease,
+                                    ),
+                                  )
+                                : null,
+                          )
+                        : HorizontalSongColumnsShelf(
+                            tracks: displayNeTracks,
+                            horizontalInset: hPad,
+                          ),
+                  ),
+                ),
+
+                // ③ My NetEase Playlists / Recent Collections (or curated playlists fallback)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 8),
+                  sliver: SliverToBoxAdapter(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _ShelfHeading(
+                            title: nePersonalPlaylists.isNotEmpty
+                                ? '常听歌单与收藏'
+                                : '甄选歌单',
+                          ),
+                        ),
+                        TonalButton(
+                          size: TonalButtonSize.compact,
+                          label: '去网易云',
+                          onPressed: () {
+                            ref
+                                .read(neteaseHubSectionProvider.notifier)
+                                .select(
+                                  nePersonalPlaylists.isNotEmpty
+                                      ? NeteaseHubSection.library
+                                      : NeteaseHubSection.featured,
+                                );
+                            ref
+                                .read(flowTabProvider.notifier)
+                                .select(FlowTab.netease);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: nePersonalPlaylists.isNotEmpty
+                      ? PlaylistShelf(
+                          items: nePersonalPlaylists.take(16).toList(),
+                          inset: hPad,
+                        )
+                      : _PlaylistSection(
+                          state: neRecPlaylistsAsync,
+                          inset: hPad,
+                          emptyText: '暂无歌单',
+                          retry: () => ref.invalidate(
+                            recommendedPlaylistsProvider(
+                              MusicPlatformId.netease,
+                            ),
+                          ),
+                        ),
+                ),
+
+                // ④ Quick-Access Action Capsules (horizontal strip — zero vertical reflow on resize!)
+                SliverPadding(
+                  padding: const EdgeInsets.only(top: 14, bottom: 2),
+                  sliver: SliverToBoxAdapter(
+                    child: _QuickAccessGrid(
+                      inset: hPad,
+                      neLiked: neLiked,
+                      neDaily: neDailySongs,
+                      xmLiked: xmLiked,
+                      xmDaily: xmDailyTracks,
+                      spokenHistory: spokenTimeline,
+                      neLoggedIn: settings.isLoggedIn,
+                    ),
+                  ),
+                ),
+
+                // ⑤ Ximalaya Subscribed Bookshelf (or Featured Audiobooks fallback)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 10),
+                  sliver: SliverToBoxAdapter(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _ShelfHeading(
+                            title: xmPersonalAlbums.isNotEmpty
+                                ? '喜马拉雅 · 我的订阅书架'
+                                : '喜马拉雅 · 热门有声书',
+                          ),
+                        ),
+                        TonalButton(
+                          size: TonalButtonSize.compact,
+                          label: xmPersonalAlbums.isNotEmpty ? '全部订阅' : '分类找书',
+                          onPressed: () {
+                            ref
+                                .read(ximalayaHubSectionProvider.notifier)
+                                .select(
+                                  xmPersonalAlbums.isNotEmpty
+                                      ? XimalayaHubSection.library
+                                      : XimalayaHubSection.bookFinder,
+                                );
+                            ref
+                                .read(flowTabProvider.notifier)
+                                .select(FlowTab.ximalaya);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: xmPersonalAlbums.isNotEmpty
+                      ? PlaylistShelf(
+                          items: xmPersonalAlbums.take(16).toList(),
+                          inset: hPad,
+                        )
+                      : _PlaylistSection(
+                          state: xmRecAlbumsAsync,
+                          inset: hPad,
+                          emptyText: '暂无有声专辑',
+                          retry: () =>
+                              ref.invalidate(xmGuessPlaylistsProvider(1)),
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  static List<PlaylistSummary> _dedupeCollections(List<PlaylistSummary> items) {
+    final seen = <String>{};
+    final out = <PlaylistSummary>[];
+    for (final p in items) {
+      if (p.id <= 0) continue;
+      if (seen.add('${p.platform.id}:${p.isAlbum}:${p.id}')) {
+        out.add(p);
+      }
+    }
+    return out;
+  }
+}
+
+class _CompactAccountConnectStrip extends StatelessWidget {
+  const _CompactAccountConnectStrip({
+    required this.neteaseLoggedIn,
+    required this.ximalayaLoggedIn,
+  });
+
+  final bool neteaseLoggedIn;
+  final bool ximalayaLoggedIn;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: SurfaceLevel.card.colorOf(cs),
+        shape: AppShape.all(FlowRadius.row),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          children: [
+            GlyphIcon(MusicGlyphs.qrCode, size: 15, color: cs.primary),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                !neteaseLoggedIn && !ximalayaLoggedIn
+                    ? '同步云端最近播放与听书断点'
+                    : (!neteaseLoggedIn ? '登录网易云同步最近播放' : '登录喜马拉雅同步听书进度'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTextStyle.caption1.of(context, emphasized: true),
+              ),
+            ),
+            if (!neteaseLoggedIn) ...[
+              const SizedBox(width: 6),
+              TonalButton(
+                key: const ValueKey('home-login-netease'),
+                size: TonalButtonSize.compact,
+                label: '网易云',
+                onPressed: () => NeteaseLoginSheet.show(context),
+              ),
+            ],
+            if (!ximalayaLoggedIn) ...[
+              const SizedBox(width: 6),
+              TonalButton(
+                key: const ValueKey('home-login-ximalaya'),
+                size: TonalButtonSize.compact,
+                label: '喜马拉雅',
+                onPressed: () => XimalayaLoginSheet.show(context),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickAccessGrid extends ConsumerWidget {
+  const _QuickAccessGrid({
+    required this.inset,
+    required this.neLiked,
+    required this.neDaily,
+    required this.xmLiked,
+    required this.xmDaily,
+    required this.spokenHistory,
+    required this.neLoggedIn,
+  });
+
+  final double inset;
+  final List<Track> neLiked;
+  final List<Track> neDaily;
+  final List<Track> xmLiked;
+  final List<Track> xmDaily;
+  final List<SpokenHistoryItem> spokenHistory;
+  final bool neLoggedIn;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(playerControllerProvider.notifier);
+    final cs = context.colorScheme;
+    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.35);
+    final stripHeight = 42 + 20 * scale;
+    const tileW = 216.0;
+
+    final tiles = <Widget>[
+      _QuickCapsuleTile(
+        key: const ValueKey('quick-ne-liked'),
+        width: tileW,
+        title: '我喜欢的音乐',
+        subtitle: neLiked.isNotEmpty ? '${neLiked.length} 首红心 · 一键播' : '查看红心收藏',
+        glyph: MusicGlyphs.heartSolid,
+        tint: const Color(0xFFE0485A),
+        coverUrl: neLiked.firstOrNull?.resizedCover(256),
+        onTap: () {
+          if (neLiked.isNotEmpty) {
+            controller.playQueue(neLiked);
+          } else {
+            ref
+                .read(neteaseHubSectionProvider.notifier)
+                .select(NeteaseHubSection.library);
+            ref.read(flowTabProvider.notifier).select(FlowTab.netease);
+          }
+        },
+        onOpenDetail: neLiked.isEmpty
+            ? null
+            : () => pushFlowPage(
+                context,
+                CollectionDetailPage(
+                  initialTitle: '我喜欢的音乐',
+                  initialCoverUrl: neLiked.firstOrNull?.coverUrl,
+                  preloadedDetail: CollectionDetailData(
+                    id: -1,
+                    title: '我喜欢的音乐',
+                    subtitle: '红心收藏 · ${neLiked.length} 首',
+                    coverUrl: neLiked.firstOrNull?.coverUrl,
+                    tracks: neLiked,
+                  ),
+                ),
+              ),
+      ),
+      _QuickCapsuleTile(
+        key: const ValueKey('quick-ne-daily'),
+        width: tileW,
+        title: neLoggedIn ? '每日推荐 30 首' : '今日热歌精选',
+        subtitle: neDaily.isNotEmpty
+            ? '${neDaily.first.artistNames} 等 ${neDaily.length} 首'
+            : '点此发现新歌',
+        glyph: MusicGlyphs.musicNote,
+        tint: cs.primary,
+        coverUrl: neDaily.firstOrNull?.resizedCover(256),
+        onTap: () {
+          if (neDaily.isNotEmpty) {
+            controller.playQueue(neDaily);
+          } else {
+            ref
+                .read(neteaseHubSectionProvider.notifier)
+                .select(NeteaseHubSection.featured);
+            ref.read(flowTabProvider.notifier).select(FlowTab.netease);
+          }
+        },
+        onOpenDetail: neDaily.isEmpty
+            ? null
+            : () => pushFlowPage(
+                context,
+                CollectionDetailPage(
+                  initialTitle: neLoggedIn ? '每日歌曲推荐' : '今日热歌精选',
+                  initialCoverUrl: neDaily.firstOrNull?.coverUrl,
+                  preloadedDetail: CollectionDetailData(
+                    id: -3,
+                    title: neLoggedIn ? '每日歌曲推荐' : '今日热歌精选',
+                    subtitle: '精选曲目 · ${neDaily.length} 首',
+                    coverUrl: neDaily.firstOrNull?.coverUrl,
+                    tracks: neDaily,
+                  ),
+                ),
+              ),
+      ),
+      _QuickCapsuleTile(
+        key: const ValueKey('quick-xm-resume-latest'),
+        width: tileW,
+        title: spokenHistory.isNotEmpty ? '接着听上次有声书' : '喜马拉雅每日必听',
+        subtitle: spokenHistory.isNotEmpty
+            ? '${spokenHistory.first.track.album.name.isNotEmpty ? spokenHistory.first.track.album.name : spokenHistory.first.track.name} · ${spokenHistory.first.progressLabel}'
+            : (xmDaily.isNotEmpty ? '${xmDaily.length} 集热门声音' : '去喜马拉雅选书'),
+        glyph: MusicGlyphs.headphones,
+        tint: const Color(0xFFE86A2C),
+        coverUrl: spokenHistory.isNotEmpty
+            ? spokenHistory.first.track.resizedCover(256)
+            : xmDaily.firstOrNull?.resizedCover(256),
+        onTap: () {
+          if (spokenHistory.isNotEmpty) {
+            final latest = spokenHistory.first;
+            controller.resumeSpokenEpisode(
+              latest.track,
+              initialPosition: latest.resumePosition,
+            );
+          } else if (xmDaily.isNotEmpty) {
+            controller.playQueue(xmDaily);
+          } else {
+            ref.read(flowTabProvider.notifier).select(FlowTab.ximalaya);
+          }
+        },
+      ),
+      _QuickCapsuleTile(
+        key: const ValueKey('quick-xm-finder'),
+        width: tileW,
+        title: xmLiked.isNotEmpty ? '我喜欢的声音' : '多维分类找书',
+        subtitle: xmLiked.isNotEmpty
+            ? '${xmLiked.length} 集收藏节目 · 一键播'
+            : '有声书 · 广播剧 · 相声历史',
+        glyph: xmLiked.isNotEmpty
+            ? MusicGlyphs.heartSolid
+            : MusicGlyphs.explore,
+        tint: const Color(0xFF4254B8),
+        coverUrl: xmLiked.firstOrNull?.resizedCover(256),
+        onTap: () {
+          if (xmLiked.isNotEmpty) {
+            controller.playQueue(xmLiked);
+          } else {
+            ref
+                .read(ximalayaHubSectionProvider.notifier)
+                .select(XimalayaHubSection.bookFinder);
+            ref.read(flowTabProvider.notifier).select(FlowTab.ximalaya);
+          }
+        },
+      ),
+    ];
+
+    return SizedBox(
+      height: stripHeight,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: EdgeInsets.symmetric(horizontal: inset),
+        itemCount: tiles.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (_, idx) => tiles[idx],
+      ),
+    );
+  }
+}
+
+class _QuickCapsuleTile extends StatelessWidget {
+  const _QuickCapsuleTile({
+    super.key,
+    required this.width,
+    required this.title,
+    required this.subtitle,
+    required this.glyph,
+    required this.tint,
+    required this.onTap,
+    this.coverUrl,
+    this.onOpenDetail,
+  });
+
+  final double width;
+  final String title;
+  final String subtitle;
+  final Glyph glyph;
+  final Color tint;
+  final String? coverUrl;
+  final VoidCallback onTap;
+  final VoidCallback? onOpenDetail;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    return SizedBox(
+      width: width,
+      child: LiftedPress(
+        child: PressSurface(
+          fill: SurfaceLevel.card.colorOf(cs),
+          shape: AppShape.all(FlowRadius.row),
+          onPressed: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(9),
+            child: Row(
+              children: [
+                ClipRSuperellipse(
+                  borderRadius: BorderRadius.circular(FlowRadius.thumbnail),
+                  child: SizedBox.square(
+                    dimension: 44,
+                    child: (coverUrl != null && coverUrl!.isNotEmpty)
+                        ? MusicArtwork.network(coverUrl!, width: 44, height: 44)
+                        : ColoredBox(
+                            color: tint.withValues(alpha: 0.16),
+                            child: Center(
+                              child: GlyphIcon(glyph, size: 20, color: tint),
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.subheadline.of(
+                          context,
+                          emphasized: true,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyle.caption2
+                            .of(context)
+                            .copyWith(color: cs.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onOpenDetail != null)
+                  PressSurface(
+                    fill: Colors.transparent,
+                    shape: AppShape.circle,
+                    onPressed: onOpenDetail,
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: Center(
+                        child: GlyphIcon(
+                          AppGlyphs.chevronForward,
+                          size: 14,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable Featured & Rankings body mounted inside [NeteaseHubPage] (`推荐榜单`)
+/// and [XimalayaHubPage] (`精选榜单`).
+class PlatformFeaturedBody extends ConsumerStatefulWidget {
+  const PlatformFeaturedBody({
+    super.key,
+    required this.platform,
+    required this.topPad,
+    required this.bottomPad,
+    required this.onRefresh,
+  });
+
+  final MusicPlatformId platform;
+  final double topPad;
+  final double bottomPad;
+  final Future<void> Function() onRefresh;
+
+  @override
+  ConsumerState<PlatformFeaturedBody> createState() =>
+      _PlatformFeaturedBodyState();
+}
+
+class _PlatformFeaturedBodyState extends ConsumerState<PlatformFeaturedBody> {
   final _scrollController = ScrollController();
   String _selectedXmCluster = 'hotplay';
   String _selectedXmRankCategory = 'all';
@@ -124,46 +889,30 @@ class _HomePageState extends ConsumerState<HomePage> {
     super.dispose();
   }
 
-  Future<void> _refresh() async {
-    final platform = ref.read(browsePlatformProvider);
-    // Keep the previous data visible and wait for the last request only
-    // when ending an explicit pull-to-refresh.
-    try {
-      await Future.wait<Object>([
-        ref.refresh(_songs(platform).future),
-        if (platform == MusicPlatformId.ximalaya) ...[
-          ref.refresh(_xmGuessPlaylists(_xmGuessPage).future),
-          ref.refresh(
-            _xmRankBoard((_selectedXmCluster, _selectedXmRankCategory)).future,
-          ),
-          ref.refresh(_xmCuratedChannels.future),
-          if (ref.read(appSettingsProvider).isXimalayaLoggedIn)
-            ref.refresh(ximalayaCloudHistoryProvider.future),
-        ] else ...[
-          ref.refresh(recommendedPlaylistsProvider(platform).future),
-          ref.refresh(_charts(platform).future),
-        ],
-      ]);
-    } catch (_) {
-      // Each section reports its own retry action.
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final platform = ref.watch(browsePlatformProvider);
+    final platform = widget.platform;
     final isSpoken = platform == MusicPlatformId.ximalaya;
-    final songs = ref.watch(_songs(platform));
+    final songs = ref.watch(dailyRecommendedSongsProvider(platform));
     final lists = isSpoken
-        ? ref.watch(_xmGuessPlaylists(_xmGuessPage))
+        ? ref.watch(xmGuessPlaylistsProvider(_xmGuessPage))
         : ref.watch(recommendedPlaylistsProvider(platform));
     final charts = isSpoken
-        ? ref.watch(_xmRankBoard((_selectedXmCluster, _selectedXmRankCategory)))
-        : ref.watch(_charts(platform));
-    final curatedChannels = isSpoken ? ref.watch(_xmCuratedChannels) : null;
+        ? ref.watch(
+            xmRankBoardProvider((_selectedXmCluster, _selectedXmRankCategory)),
+          )
+        : ref.watch(officialToplistsProvider(platform));
+    final curatedChannels = isSpoken
+        ? ref.watch(xmCuratedChannelsProvider)
+        : null;
+    final sync = ref.watch(recentHistorySyncProvider);
+    final liveXmCloud = isSpoken
+        ? ref.watch(ximalayaCloudHistoryProvider).value
+        : null;
     final cloudHistory = isSpoken
-        ? ref.watch(ximalayaCloudHistoryProvider).value ??
-              const <XimalayaCloudHistoryEntry>[]
+        ? ((liveXmCloud != null && liveXmCloud.isNotEmpty)
+              ? liveXmCloud
+              : sync.ximalayaCloudHistory)
         : const <XimalayaCloudHistoryEntry>[];
     final resumeItems = isSpoken
         ? latestPerAlbumHistory(
@@ -177,6 +926,7 @@ class _HomePageState extends ConsumerState<HomePage> {
             limit: 10,
           )
         : const <SpokenHistoryItem>[];
+
     final tracks = songs.value ?? const <Track>[];
     final toplists = charts.value ?? const <PlaylistSummary>[];
     final channelSections =
@@ -193,377 +943,322 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     final hPad = context.listInsets.margin;
 
-    return MusicPage(
-      title: '推荐',
-      isLoading:
-          songs.isRefreshing ||
-          lists.isRefreshing ||
-          charts.isRefreshing ||
-          (curatedChannels?.isRefreshing ?? false),
-      onRefresh: _refresh,
-      body: Builder(
-        builder: (innerContext) {
-          final topPad = innerContext.appBarInset + 4;
-          final bottomPad = BottomInsetScope.of(innerContext) + 28.0;
-
-          return SpringSwap(
-            resizes: false,
-            fadeThrough: true,
-            child: failed
-                ? Center(
-                    key: const ValueKey('home-error'),
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 12,
-                        children: [
-                          Text(
-                            '推荐内容暂时无法加载',
-                            textAlign: TextAlign.center,
-                            style: AppTextStyle.subheadline.of(innerContext),
-                          ),
-                          TonalButton(
-                            label: '重试',
-                            glyph: AppGlyphs.refresh,
-                            onPressed: _refresh,
-                          ),
-                        ],
+    return SpringSwap(
+      resizes: false,
+      fadeThrough: true,
+      child: failed
+          ? Center(
+              key: ValueKey('featured-error-${platform.id}'),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 12,
+                  children: [
+                    Text(
+                      '推荐内容暂时无法加载',
+                      textAlign: TextAlign.center,
+                      style: AppTextStyle.subheadline.of(context),
+                    ),
+                    TonalButton(
+                      label: '重试',
+                      glyph: AppGlyphs.refresh,
+                      onPressed: widget.onRefresh,
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : RefreshScrollView(
+              key: ValueKey('featured_shelves_${platform.id}'),
+              controller: _scrollController,
+              padding: EdgeInsets.only(
+                top: widget.topPad,
+                bottom: widget.bottomPad,
+              ),
+              semanticChildCount: 4,
+              bounces: true,
+              glyph: MusicGlyphs.musicNote,
+              onRefresh: widget.onRefresh,
+              sliver: SliverMainAxisGroup(
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: _FeaturedFlowingHeroCard(
+                        songs: tracks,
+                        loading: songs.isLoading && tracks.isEmpty,
+                        isLoggedIn: loggedIn,
+                        isSpoken: isSpoken,
                       ),
                     ),
-                  )
-                : RefreshScrollView(
-                    key: const ValueKey('home_shelves'),
-                    controller: _scrollController,
-                    padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
-                    semanticChildCount: 4,
-                    bounces: true,
-                    glyph: MusicGlyphs.musicNote,
-                    onRefresh: _refresh,
-                    sliver: SliverMainAxisGroup(
-                      slivers: [
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 0),
-                          sliver: SliverToBoxAdapter(
-                            child: _FeaturedFlowingHeroCard(
-                              songs: tracks,
-                              loading: songs.isLoading && tracks.isEmpty,
-                              isLoggedIn: loggedIn,
-                              isSpoken: isSpoken,
+                  ),
+                  if (isSpoken && resumeItems.isNotEmpty) ...[
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 10),
+                      sliver: SliverToBoxAdapter(
+                        child: Row(
+                          children: [
+                            const Expanded(child: _ShelfHeading(title: '继续收听')),
+                            TonalButton(
+                              size: TonalButtonSize.compact,
+                              label: '全部历史',
+                              onPressed: () => ref
+                                  .read(ximalayaHubSectionProvider.notifier)
+                                  .select(XimalayaHubSection.library),
                             ),
-                          ),
+                          ],
                         ),
-
-                        // 0. Continue Listening Resume Shelf (Ximalaya cloud + local history)
-                        if (isSpoken && resumeItems.isNotEmpty) ...[
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 10),
-                            sliver: SliverToBoxAdapter(
-                              child: Row(
-                                children: [
-                                  const Expanded(
-                                    child: _ShelfHeading(title: '继续收听'),
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: ContinueListeningShelf(
+                        items: resumeItems,
+                        inset: hPad,
+                      ),
+                    ),
+                  ],
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 17, hPad, 10),
+                    sliver: SliverToBoxAdapter(
+                      child: isSpoken
+                          ? Row(
+                              children: [
+                                const Expanded(
+                                  child: _ShelfHeading(title: '热门专辑'),
+                                ),
+                                TonalButton(
+                                  key: const ValueKey('xm-guess-next'),
+                                  size: TonalButtonSize.compact,
+                                  glyph: MusicGlyphs.shuffle,
+                                  label: '换一批',
+                                  onPressed: () => setState(
+                                    () =>
+                                        _xmGuessPage = (_xmGuessPage % 4) + 1,
                                   ),
-                                  TonalButton(
-                                    key: const ValueKey('xm-resume-all'),
-                                    size: TonalButtonSize.compact,
-                                    label: '全部历史',
-                                    onPressed: () => ref
-                                        .read(flowTabProvider.notifier)
-                                        .select(FlowTab.library),
-                                  ),
-                                ],
+                                ),
+                              ],
+                            )
+                          : const _ShelfHeading(title: '甄选歌单'),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: _PlaylistSection(
+                      state: lists,
+                      shelfKey: isSpoken ? ('guess', _xmGuessPage) : null,
+                      inset: hPad,
+                      emptyText: isSpoken ? '暂无专辑' : '暂无歌单',
+                      retry: () => isSpoken
+                          ? ref.invalidate(xmGuessPlaylistsProvider(_xmGuessPage))
+                          : ref.invalidate(recommendedPlaylistsProvider(platform)),
+                    ),
+                  ),
+                  if (tracks.isNotEmpty || !songs.hasValue) ...[
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 7),
+                      sliver: SliverToBoxAdapter(
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _ShelfHeading(
+                                title: isSpoken
+                                    ? (loggedIn ? '每日精选声音' : '热门声音')
+                                    : (loggedIn ? '每日歌曲推荐' : '热门新歌'),
                               ),
                             ),
-                          ),
-                          SliverToBoxAdapter(
-                            child: _ContinueListeningShelf(
-                              items: resumeItems,
-                              inset: hPad,
+                            TonalButton(
+                              size: TonalButtonSize.compact,
+                              glyph: MusicGlyphs.play,
+                              label: '播放全部',
+                              onPressed: tracks.isEmpty
+                                  ? null
+                                  : () => ref
+                                        .read(playerControllerProvider.notifier)
+                                        .playQueue(tracks),
                             ),
-                          ),
-                        ],
-
-                        // 1. Recommended Playlists / Albums Shelf (with OpenContainer.zoom + 换一批!)
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(hPad, 17, hPad, 10),
-                          sliver: SliverToBoxAdapter(
-                            child: isSpoken
-                                ? Row(
+                          ],
+                        ),
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: SpringSwap(
+                        resizes: false,
+                        child: tracks.isEmpty
+                            ? _PendingSongs(
+                                inset: hPad,
+                                retry: songs.hasError
+                                    ? () => ref.invalidate(
+                                        dailyRecommendedSongsProvider(platform),
+                                      )
+                                    : null,
+                              )
+                            : HorizontalSongColumnsShelf(
+                                tracks: tracks,
+                                horizontalInset: hPad,
+                              ),
+                      ),
+                    ),
+                  ],
+                  if (toplists.isNotEmpty || !charts.hasValue) ...[
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 10),
+                      sliver: SliverToBoxAdapter(
+                        child: isSpoken
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                spacing: 10,
+                                children: [
+                                  Wrap(
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    alignment: WrapAlignment.spaceBetween,
+                                    spacing: 12,
+                                    runSpacing: 8,
                                     children: [
-                                      const Expanded(
-                                        child: _ShelfHeading(title: '热门专辑'),
-                                      ),
-                                      TonalButton(
-                                        key: const ValueKey('xm-guess-next'),
-                                        size: TonalButtonSize.compact,
-                                        glyph: AppGlyphs.refresh,
-                                        label: '换一批',
-                                        onPressed: () => setState(
-                                          () => _xmGuessPage =
-                                              (_xmGuessPage % 4) + 1,
-                                        ),
-                                      ),
-                                    ],
-                                  )
-                                : const _ShelfHeading(title: '甄选歌单'),
-                          ),
-                        ),
-                        SliverToBoxAdapter(
-                          child: _PlaylistSection(
-                            state: lists,
-                            shelfKey: isSpoken ? ('guess', _xmGuessPage) : null,
-                            inset: hPad,
-                            emptyText: isSpoken ? '暂无专辑' : '暂无歌单',
-                            retry: () => isSpoken
-                                ? ref.invalidate(
-                                    _xmGuessPlaylists(_xmGuessPage),
-                                  )
-                                : ref.invalidate(
-                                    recommendedPlaylistsProvider(platform),
-                                  ),
-                          ),
-                        ),
-
-                        // 2. Multi-column Paged Song / Episode Recommendations
-                        if (tracks.isNotEmpty || !songs.hasValue) ...[
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 7),
-                            sliver: SliverToBoxAdapter(
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: _ShelfHeading(
-                                      title: isSpoken
-                                          ? (loggedIn ? '每日精选声音' : '热门声音')
-                                          : (loggedIn ? '每日歌曲推荐' : '热门新歌'),
-                                    ),
-                                  ),
-                                  TonalButton(
-                                    size: TonalButtonSize.compact,
-                                    glyph: MusicGlyphs.play,
-                                    label: '播放全部',
-                                    onPressed: tracks.isEmpty
-                                        ? null
-                                        : () {
-                                            ref
-                                                .read(
-                                                  playerControllerProvider
-                                                      .notifier,
-                                                )
-                                                .playQueue(tracks);
-                                          },
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          SliverToBoxAdapter(
-                            child: SpringSwap(
-                              resizes: false,
-                              child: tracks.isEmpty
-                                  ? _PendingSongs(
-                                      inset: hPad,
-                                      retry: songs.hasError
-                                          ? () => ref.invalidate(
-                                              _songs(platform),
-                                            )
-                                          : null,
-                                    )
-                                  : _HorizontalSongColumnsShelf(
-                                      tracks: tracks,
-                                      horizontalInset: hPad,
-                                    ),
-                            ),
-                          ),
-                        ],
-
-                        // 3. Official Charts Shelf (with live Ximalaya cluster + channel board switching!)
-                        if (toplists.isNotEmpty || !charts.hasValue) ...[
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(hPad, 24, hPad, 10),
-                            sliver: SliverToBoxAdapter(
-                              child: isSpoken
-                                  ? Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      spacing: 10,
-                                      children: [
-                                        Wrap(
-                                          crossAxisAlignment:
-                                              WrapCrossAlignment.center,
-                                          alignment:
-                                              WrapAlignment.spaceBetween,
-                                          spacing: 12,
-                                          runSpacing: 8,
-                                          children: [
-                                            const _ShelfHeading(
-                                              title: '喜马拉雅排行榜',
-                                            ),
-                                            Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                for (final (code, label)
-                                                    in XimalayaClient
-                                                        .rankClusters)
-                                                  Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                          left: 6,
-                                                        ),
-                                                    child: SpringChoicePill(
-                                                      key: ValueKey(
-                                                        'xm-rank-$code',
-                                                      ),
-                                                      label: label,
-                                                      compact: true,
-                                                      autoCenter: false,
-                                                      selected:
-                                                          _selectedXmCluster ==
-                                                          code,
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                            horizontal: 11,
-                                                            vertical: 5,
-                                                          ),
-                                                      onPressed: () => setState(
-                                                        () =>
-                                                            _selectedXmCluster =
-                                                                code,
-                                                      ),
-                                                    ),
-                                                  ),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                        SizedBox(
-                                          height:
-                                              14 +
-                                              MediaQuery.textScalerOf(
-                                                innerContext,
-                                              ).scale(17),
-                                          child: ListView.separated(
-                                            scrollDirection: Axis.horizontal,
-                                            physics:
-                                                const BouncingScrollPhysics(),
-                                            itemCount: XimalayaClient
-                                                .rankCategories
-                                                .length,
-                                            separatorBuilder: (_, _) =>
-                                                const SizedBox(width: 6),
-                                            itemBuilder: (context, idx) {
-                                              final (catCode, catLabel) =
-                                                  XimalayaClient
-                                                      .rankCategories[idx];
-                                              return SpringChoicePill(
-                                                key: ValueKey(
-                                                  'xm-rank-cat-$catCode',
-                                                ),
-                                                label: catLabel,
+                                      const _ShelfHeading(title: '喜马拉雅排行榜'),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          for (final (code, label)
+                                              in XimalayaClient.rankClusters)
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                left: 6,
+                                              ),
+                                              child: SpringChoicePill(
+                                                key: ValueKey('xm-rank-$code'),
+                                                label: label,
                                                 compact: true,
+                                                autoCenter: false,
                                                 selected:
-                                                    _selectedXmRankCategory ==
-                                                    catCode,
+                                                    _selectedXmCluster == code,
                                                 padding:
                                                     const EdgeInsets.symmetric(
                                                       horizontal: 11,
-                                                      vertical: 4,
+                                                      vertical: 5,
                                                     ),
                                                 onPressed: () => setState(
                                                   () =>
-                                                      _selectedXmRankCategory =
-                                                          catCode,
+                                                      _selectedXmCluster = code,
                                                 ),
-                                              );
-                                            },
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                  SizedBox(
+                                    height:
+                                        14 +
+                                        MediaQuery.textScalerOf(
+                                          context,
+                                        ).scale(17),
+                                    child: ListView.separated(
+                                      scrollDirection: Axis.horizontal,
+                                      physics: const BouncingScrollPhysics(),
+                                      itemCount:
+                                          XimalayaClient.rankCategories.length,
+                                      separatorBuilder: (_, _) =>
+                                          const SizedBox(width: 6),
+                                      itemBuilder: (context, idx) {
+                                        final (catCode, catLabel) =
+                                            XimalayaClient.rankCategories[idx];
+                                        return SpringChoicePill(
+                                          key: ValueKey('xm-rank-cat-$catCode'),
+                                          label: catLabel,
+                                          compact: true,
+                                          selected:
+                                              _selectedXmRankCategory ==
+                                              catCode,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 11,
+                                            vertical: 4,
                                           ),
-                                        ),
-                                      ],
-                                    )
-                                  : const _ShelfHeading(title: '官方排行榜'),
-                            ),
-                          ),
-                          SliverToBoxAdapter(
-                            child: _PlaylistSection(
-                              state: charts,
-                              shelfKey: isSpoken
-                                  ? (
-                                      'rank',
-                                      _selectedXmCluster,
-                                      _selectedXmRankCategory,
-                                    )
-                                  : null,
-                              inset: hPad,
-                              emptyText: isSpoken ? '暂无榜单' : '暂无歌单',
-                              retry: () => isSpoken
-                                  ? ref.invalidate(
-                                      _xmRankBoard((
-                                        _selectedXmCluster,
-                                        _selectedXmRankCategory,
-                                      )),
-                                    )
-                                  : ref.invalidate(_charts(platform)),
-                            ),
-                          ),
-                        ],
-
-                        // 4. Multi-channel curated recommendation shelves (Ximalaya)
-                        if (isSpoken && channelSections.isNotEmpty)
-                          for (final section in channelSections) ...[
-                            SliverPadding(
-                              padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 10),
-                              sliver: SliverToBoxAdapter(
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: _ShelfHeading(
-                                        title: section.title,
-                                      ),
-                                    ),
-                                    TonalButton(
-                                      key: ValueKey(
-                                        'xm-channel-more-${section.categoryName}',
-                                      ),
-                                      size: TonalButtonSize.compact,
-                                      label: '更多',
-                                      onPressed: () {
-                                        ref
-                                            .read(
-                                              exploreNavigationIntentProvider
-                                                  .notifier,
-                                            )
-                                            .openCategory(section.categoryName);
-                                        ref
-                                            .read(flowTabProvider.notifier)
-                                            .select(FlowTab.explore);
+                                          onPressed: () => setState(
+                                            () => _selectedXmRankCategory =
+                                                catCode,
+                                          ),
+                                        );
                                       },
                                     ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            SliverToBoxAdapter(
-                              child: PlaylistShelf(
-                                items: section.albums,
-                                inset: hPad,
-                              ),
-                            ),
-                          ],
-                      ],
+                                  ),
+                                ],
+                              )
+                            : const _ShelfHeading(title: '官方排行榜'),
+                      ),
                     ),
-                  ),
-          );
-        },
-      ),
+                    SliverToBoxAdapter(
+                      child: _PlaylistSection(
+                        state: charts,
+                        shelfKey: isSpoken
+                            ? (
+                                'rank',
+                                _selectedXmCluster,
+                                _selectedXmRankCategory,
+                              )
+                            : null,
+                        inset: hPad,
+                        emptyText: isSpoken ? '暂无榜单' : '暂无歌单',
+                        retry: () => isSpoken
+                            ? ref.invalidate(
+                                xmRankBoardProvider((
+                                  _selectedXmCluster,
+                                  _selectedXmRankCategory,
+                                )),
+                              )
+                            : ref.invalidate(officialToplistsProvider(platform)),
+                      ),
+                    ),
+                  ],
+                  if (isSpoken && channelSections.isNotEmpty)
+                    for (final section in channelSections) ...[
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 10),
+                        sliver: SliverToBoxAdapter(
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _ShelfHeading(title: section.title),
+                              ),
+                              TonalButton(
+                                key: ValueKey(
+                                  'xm-channel-more-${section.categoryName}',
+                                ),
+                                size: TonalButtonSize.compact,
+                                label: '更多',
+                                onPressed: () {
+                                  ref
+                                      .read(
+                                        exploreNavigationIntentProvider
+                                            .notifier,
+                                      )
+                                      .openCategory(section.categoryName);
+                                  ref
+                                      .read(ximalayaHubSectionProvider.notifier)
+                                      .select(XimalayaHubSection.bookFinder);
+                                  ref
+                                      .read(flowTabProvider.notifier)
+                                      .select(FlowTab.ximalaya);
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      SliverToBoxAdapter(
+                        child: PlaylistShelf(
+                          items: section.albums,
+                          inset: hPad,
+                        ),
+                      ),
+                    ],
+                ],
+              ),
+            ),
     );
   }
 }
 
-/// The placeholder and live shelf share the same sizing rule. A slow
-/// response must not move a song the listener is already pressing, and
-/// switching shelf batches/boards retains the old cards until the new set
-/// resolves so `SpringSwap` cross-fades cleanly without placeholder flash.
 class _PlaylistSection extends StatefulWidget {
   const _PlaylistSection({
     required this.state,
@@ -701,13 +1396,19 @@ class _ShelfHeading extends StatelessWidget {
   const _ShelfHeading({required this.title});
   final String title;
   @override
-  Widget build(BuildContext context) =>
-      Text(title, style: AppTextStyle.title3.of(context, emphasized: true));
+  Widget build(BuildContext context) => ChangingText(
+    title,
+    style: AppTextStyle.title3.of(context, emphasized: true),
+  );
 }
 
 /// Compact horizontal resume shelf showing cloud + local Ximalaya breakpoints.
-class _ContinueListeningShelf extends ConsumerWidget {
-  const _ContinueListeningShelf({required this.items, required this.inset});
+class ContinueListeningShelf extends ConsumerWidget {
+  const ContinueListeningShelf({
+    super.key,
+    required this.items,
+    required this.inset,
+  });
 
   final List<SpokenHistoryItem> items;
   final double inset;
@@ -747,7 +1448,9 @@ class _ContinueListeningShelf extends ConsumerWidget {
                   child: Row(
                     children: [
                       ClipRSuperellipse(
-                        borderRadius: BorderRadius.circular(FlowRadius.thumbnail),
+                        borderRadius: BorderRadius.circular(
+                          FlowRadius.thumbnail,
+                        ),
                         child: SizedBox.square(
                           dimension: 62,
                           child: (cover != null && cover.isNotEmpty)
@@ -1044,8 +1747,6 @@ class _FeaturedFlowingHeroCardState
   }
 }
 
-/// Extra space reveals the next two tracks of the same set. They remain
-/// inside the card's touch target, including the shadow and floating motion.
 class _FeaturedRecords extends StatelessWidget {
   const _FeaturedRecords({
     super.key,
@@ -1061,8 +1762,6 @@ class _FeaturedRecords extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = context.colorScheme;
-    // Leave room for the two trailing records on a wide display. The
-    // label beside them must not jump when their covers arrive.
     final depth = songs.isEmpty ? 2 : math.min(2, songs.length - 1);
     final step = side * .70 * spread;
     return SizedBox(
@@ -1158,8 +1857,6 @@ class _FeaturedRecords extends StatelessWidget {
   }
 }
 
-/// The sheen animates only the background picture. Text, artwork and the
-/// refractive play button keep their own layers.
 class _RadioTint extends CustomPainter {
   _RadioTint(this.motion, this.base, this.primary, this.ink)
     : super(repaint: motion);
@@ -1182,7 +1879,6 @@ class _RadioTint extends CustomPainter {
       ],
     );
     canvas.drawPath(shape, Paint()..shader = gradient.createShader(rect));
-    // Keep the color close to the sleeve. The left side carries small text.
     final center = Offset(
       size.width - size.height * .53 + math.cos(angle) * 9,
       size.height * (.43 + .09 * math.sin(angle)),
@@ -1219,8 +1915,9 @@ class _RadioTint extends CustomPainter {
       old.ink != ink;
 }
 
-class _HorizontalSongColumnsShelf extends ConsumerWidget {
-  const _HorizontalSongColumnsShelf({
+class HorizontalSongColumnsShelf extends ConsumerWidget {
+  const HorizontalSongColumnsShelf({
+    super.key,
     required this.tracks,
     required this.horizontalInset,
   });
